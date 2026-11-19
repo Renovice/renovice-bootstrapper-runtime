@@ -56,7 +56,7 @@ struct BuildRegistration {
     Layout layout;
 };
 
-inline constexpr std::array<BuildRegistration, 8> registered_builds{{
+inline constexpr std::array<BuildRegistration, 9> registered_builds{{
     {
         "43 2026.08.19.11.06",
         {"cca46d604a498cd95f0d28e3e8f3eee8833f5d362666a8e5c820c535f7c2af93", ""},
@@ -225,6 +225,29 @@ inline constexpr std::array<BuildRegistration, 8> registered_builds{{
         {"eec0dbd7078cd6e1f2402fc953ec2741e87a6fb2658ec288be195aac75a1e76d", ""},
         {0xd40ee0, 0x524b60, 0x12cb3e0},
         0x123df60,
+        {19, 0xac7e8740},
+        {17, 0x8637d1b6},
+        {
+            0x28,
+            0x350,
+            0x2c8,
+            0x338,
+            0x00,
+            0x60,
+            0x0c,
+            0x14,
+            0x20,
+            0x24,
+            0x30,
+            0x10,
+            0x20,
+        },
+    },
+    {
+        "44.x 2026.10.28.09.54",
+        {"dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb", ""},
+        {0xe06b00, 0x16549b0, 0x1507850},
+        0x9fe470,
         {19, 0xac7e8740},
         {17, 0x8637d1b6},
         {

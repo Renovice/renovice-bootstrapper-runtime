@@ -1,5 +1,28 @@
 # Current RENOVICE bootstrapper state
 
+## 2026-11-19 Steam hotfix (build 2026.10.28.09.54, new image): version check -> warning, update auto-fix — installed
+
+- **Launcher message (again).** Steam restored the stock `Warframe.x64.exe` (`dae10020…`, DependentLoadFlags 0x800),
+  so the proxy DLL never loaded. Patched as before (2 bytes): `da606ad0…`. Stock copy in
+  `<Steam>/_predeploy_backup_hotfix-2026-11-19/`.
+- **Version check is now a warning (user decision).** An unlisted build label or executable hash used to refuse
+  with "game version too new" on every hotfix. `main.cpp` now prints `WARNING: unlisted game build/executable …;
+  continuing` on the console; signatures are still scanned and each hook still fails closed on its own.
+  `RENOVICE_STRICT_BUILD_ALLOWLIST=1` restores the refusal.
+- **Native update** (`renovice_native_update.ps1 --apply --build`): build registered (93-95 auto, 2 review rows not
+  yet checked), engine damage/params tables and allowlist rows for the stock image. The ENGINE_DAMAGE codec gate
+  needs a reference image per registered build: `work/native-update/reference/2026.10.28.09.54_dae100202115/`.
+- **Build env trap.** In a shell whose PATH lacks `C:\Windows\System32` the link step fails with
+  `''where'' is not recognized` (Sun calls `where`); put System32 first on PATH.
+- **Build / deploy.** PRIVATE BUILD PASS warnings=0 errors=0, DLL `2cb8933d028a97f5…` (6,224,384 B), Hotfix.owf
+  `2be03ef9b390018c…`, deployed to the Steam folder only (game stopped, hashes verified). Rollback in
+  `<Steam>/_predeploy_backup_hotfix-2026-11-19/`.
+- **Update auto-fix.** `RENOVICE_TOOLCHAIN/update_autofix/`: `Fix After Update.ps1` (pure PowerShell, clears
+  DependentLoadFlags in place only when they block the proxy DLL, keeps the stock exe in `_autofix_backup/`,
+  no-op otherwise; byte-identical to `uc_sideload.sideload`) and `Launch with OpenWF.bat`, which runs it before
+  starting the game. Installed in the Steam folder (`OpenWF/Fix After Update.ps1`, the bat).
+- **Live.** Pending: user launch on this DLL.
+
 ## 2026-10-31 OBJECT_REFLECTION_V1 (`_T.RENOVICE.object`) — built and gated, not deployed
 
 - **What.** Universal engine-object field API for DE VM scripts/addons: `fields`, `get`, `apply`, `set`, `dump`

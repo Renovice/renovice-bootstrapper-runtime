@@ -59,6 +59,12 @@ $certifiedClients = @(@{
     Sha256 = "eec0dbd7078cd6e1f2402fc953ec2741e87a6fb2658ec288be195aac75a1e76d"
     UndumpRaw = "1919e30"
     UndumpRva = "191aa30"
+}, @{
+    # 2026.10.28.09.54 (native update tool 2026-11-19)
+    Version = "2026.10.28.09.54"
+    Sha256 = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb"
+    UndumpRaw = "191a010"
+    UndumpRva = "191ac10"
 })
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $ProxyDllPath = if ([string]::IsNullOrWhiteSpace($ProxyDllPath)) {

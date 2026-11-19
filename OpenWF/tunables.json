@@ -5,7 +5,7 @@
 	"toonew": { "$gv": "45.0.0" },
     // 2026.09.28.13.06 = Hotfix 44.0.2. Every version44 signature, the native-name seed, the Luau
     // dispatch body and all 14 bound stock modules were re-verified against it (2026-09-29).
-    "supported_builds_44": ["2026.09.24.13.29", "2026.09.28.13.06", "2026.09.30.14.45", "2026.10.06.16.12", "2026.10.08.13.05", "2026.10.22.13.12"],
+    "supported_builds_44": ["2026.09.24.13.29", "2026.09.28.13.06", "2026.09.30.14.45", "2026.10.06.16.12", "2026.10.08.13.05", "2026.10.22.13.12", "2026.10.28.09.54"],
     "supported_client_sha256_44": [
 		"45fa6ad0769cc8ca7fa7e0ffdee65c0c0932e11744146781ad18c45b16e4a81c", // 44.0.0 Steam
 		"87fc60ce65e015c6c8d4be5ac353538c37392efb6793dd17f0a17cf126d3fb5c", // 44.0.0 Sideloadify 1.1.0
@@ -17,6 +17,7 @@
 		"5be8e18f2d1cc9a3c78365db2d6bde9ba073ef2020fbd562e9254433fb69e8c5", // 2026.10.08.13.05 (native update tool 2026-10-09)
 		"eec0dbd7078cd6e1f2402fc953ec2741e87a6fb2658ec288be195aac75a1e76d", // 2026.10.22.13.12 (native update tool 2026-10-27)
 		"c1ae12fb5257e29df41ab0cc11d3a7f8dc027051d21e0b6e96ede3139d020584", // 2026.10.22.13.12 Sideloadify (uc_sideload.py, 2026-10-27)
+		"dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb", // 2026.10.28.09.54 (native update tool 2026-11-19)
 	],
 	// Version-family boundaries alone cannot distinguish a certified U43 build
 	// from a later U43 hotfix with changed signatures. Keep U43 fail-closed.

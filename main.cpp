@@ -5714,8 +5714,18 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 				<< " certified=" << supported_executable_hash_43 << std::endl;
 #endif
 		}
-		const bool unsupported_build_43 =
-			!supported_build_label_43 || !supported_executable_hash_43;
+		// User decision 2026-11-19: an unlisted build or executable hash (every Steam hotfix) is a
+		// warning, not a refusal; signatures are still scanned and each hook still fails closed on
+		// its own. RENOVICE_STRICT_BUILD_ALLOWLIST=1 restores the refusal.
+		if (!supported_build_label_43 || !supported_executable_hash_43)
+		{
+			conout << "WARNING: unlisted game build/executable (label_ok=" << supported_build_label_43
+				<< " hash_ok=" << supported_executable_hash_43 << " sha256=" << executable_sha256_hex
+				<< "); continuing" << std::endl;
+		}
+		const bool strict_allowlist = std::getenv("RENOVICE_STRICT_BUILD_ALLOWLIST") != nullptr;
+		const bool unsupported_build_43 = strict_allowlist
+			&& (!supported_build_label_43 || !supported_executable_hash_43);
 		owf_select_current_luau_type_layout(
             game_version >= GV(43, 0, 0) && game_version < GV(45, 0, 0)
             && !unsupported_build_43);

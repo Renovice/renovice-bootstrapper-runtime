@@ -91,7 +91,7 @@ struct BuildRegistration {
     std::array<ByteCheck, 8> checks;
 };
 
-inline constexpr std::array<BuildRegistration, 5> registered_builds{{
+inline constexpr std::array<BuildRegistration, 6> registered_builds{{
     {
         "44.0.2 2026.09.28.13.06",
         {"00cf876132443b8e2bcb7450d05c89d0f8695ec51c5881976f784233dbc94374",
@@ -302,6 +302,50 @@ inline constexpr std::array<BuildRegistration, 5> registered_builds{{
              "1549c7c1ffffffff4c8bc6498bd6488bcbe881dd7300",
              "apply-param-key-then-value-contract-mismatch"},
             {0xceb220,
+             "8b480c4c8b0283f908742583f90a741741c7400c0000000048830210488b5c24304883c4205fc3488b00488b4858eb07488b00488b48"
+             "10488b5c243041c7400c0700000049890848",
+             "getfenv-function-env-contract-mismatch"},
+        }},
+    },
+    {
+        "44.x 2026.10.28.09.54",
+        {"dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb", ""},
+        0x1919ba0,
+        0x768e5ed0,
+        {
+            0x08, 0x18, 0x30,
+            0x10, 0x0c,
+            1, 3, 7, 8,
+            0x03, 0x10, 0x18,
+            12, 0x10, 0x88, 0xa8,
+            0x04, 0x06, 0x10, 0x30, 0x38, 0x20,
+            {0, 1},
+        },  // DE Luau / parameter-record layout: carried over from 44.x 2026.10.08.13.05 (2026.10.28.09.54 (native update tool 2026-11-19))
+        {{
+            {0x1919ba0,
+             "48895c240848896c24104889742418574883ec30410fb64004498bd9498bf0488bea488bf983f80e0f87c3020000",
+             "push-value-prologue-or-type-dispatch-mismatch"},
+            {0x1919f58,
+             "e39b9101e39b9101",
+             "push-value-number-types-not-shared"},
+            {0x1919be3,
+             "4883fbff741948c1e305488bcf49035830f30f100be8d3e926ffe93e030000f3410f104810498d5810488bcfe8bce926ffe927030000",
+             "push-value-number-handler-mismatch"},
+            {0xb885d0,
+             "488b4108f30f1108c7400c030000004883410810c3",
+             "lua-pushnumber-mismatch"},
+            {0xdbab70,
+             "488b41088910c7400c010000004883410810c3",
+             "hash-key-push-mismatch"},
+            {0x1ae060,
+             "b8d05e8e764885d2741e660f1f440000440fb601488d49014433c04169c0930100014883ea0175e8f7d0c1c011c3",
+             "name-hash-seed-or-algorithm-mismatch"},
+            {0x988bad,
+             "e8ae5482ff8bd0488bcbe8b41f4300807e06007458488bcee8b6c66e004533c08bd0488bcb488be8e8f61091ff488bcbe82eb4760033"
+             "ff448bf84885ed74430f1f40004c8bcf4c8bc6498bd6488bcbe89f0ff900448d4701418bd7488bcbe8e01ea60048ffc7483bfd72d8eb"
+             "1549c7c1ffffffff4c8bc6498bd6488bcbe8710ff900",
+             "apply-param-key-then-value-contract-mismatch"},
+            {0x1412210,
              "8b480c4c8b0283f908742583f90a741741c7400c0000000048830210488b5c24304883c4205fc3488b00488b4858eb07488b00488b48"
              "10488b5c243041c7400c0700000049890848",
              "getfenv-function-env-contract-mismatch"},
