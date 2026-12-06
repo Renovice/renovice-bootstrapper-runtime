@@ -1692,7 +1692,8 @@ inline bool valid_target_hook_contract(
 	bool after_damage_is_function,
 	bool transform_float_argument_is_absent_or_function,
 	bool native_calls_is_absent_or_table,
-	bool lua_calls_is_absent_or_table
+	bool lua_calls_is_absent_or_table,
+	bool exports_is_absent_or_table = true
 ) noexcept
 {
 	// A target addon is first and foremost an arbitrary lifecycle chunk loaded
@@ -1700,7 +1701,8 @@ inline bool valid_target_hook_contract(
 	// optional infrastructure, not a prerequisite for target injection.
 	if (hooks_is_absent) return true;
 	if (!hooks_is_table || !transform_float_argument_is_absent_or_function
-		|| !native_calls_is_absent_or_table || !lua_calls_is_absent_or_table)
+		|| !native_calls_is_absent_or_table || !lua_calls_is_absent_or_table
+		|| !exports_is_absent_or_table)
 		return false;
 
 	// Card queries use matchesAbility because the central RunScript boundary can

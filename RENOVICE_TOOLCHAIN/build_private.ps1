@@ -64,6 +64,7 @@ foreach ($tool in @('git', 'pluto', 'vswhere')) {
 & (Join-Path $repo "RENOVICE_TOOLCHAIN\runtime\verify_openwf_bridge_bounds.ps1")
 & (Join-Path $repo "RENOVICE_TOOLCHAIN\object_reflection\verify_object_reflection.ps1")
 & (Join-Path $repo "RENOVICE_TOOLCHAIN\module_api\verify_module_api.ps1")
+& (Join-Path $repo "RENOVICE_TOOLCHAIN\export_hook\build_export_hook_runtime.ps1") -VerifyOnly
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path -LiteralPath $vswhere)) {

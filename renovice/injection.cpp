@@ -27,6 +27,8 @@
 #include "swf.hpp"
 #include "object_reflection.hpp"
 #include "module_api_core.hpp"
+#include "export_hook_core.hpp"
+#include "export_hook_runtime_bytecode.hpp"
 
 #include <algorithm>
 #include <array>
@@ -149,6 +151,7 @@ struct TargetAddonRecord
 	bool requires_lua_call_hooks = false;
 	std::vector<NativeCallRequest> native_call_requests;
 	std::vector<LuaCallRequest> lua_call_requests;
+	std::vector<std::string> export_hook_names;
 };
 
 // Soup's compact detour resolves the target again when disable() runs. Once
@@ -2902,6 +2905,101 @@ bool read_lua_call_requests(
 	{
 		return lhs.prototype < rhs.prototype;
 	});
+	return true;
+}
+
+bool read_export_hook_requests(
+	luau_State* state,
+	const AddonRecord& addon,
+	std::vector<std::string>& export_names,
+	std::string& error
+)
+{
+	export_names.clear();
+	error.clear();
+	if (state == nullptr || state->outtop == nullptr || getfield == nullptr
+		|| check_stack == nullptr || luau_next == nullptr)
+	{
+		return true;
+	}
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 8);
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, addon.registry_key.c_str());
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base->type))
+	{
+		state->outtop = base;
+		return false;
+	}
+	getfield(state, -1, "hooks");
+	base = luau_restorestack(state, base_offset);
+	if (!is_table((base + 1)->type))
+	{
+		state->outtop = base;
+		return true;
+	}
+	getfield(state, -1, "exports");
+	base = luau_restorestack(state, base_offset);
+	if ((base + 2)->type == LUAU_NIL)
+	{
+		state->outtop = base;
+		return true;
+	}
+	if (!is_table((base + 2)->type))
+	{
+		error = "exports-not-table";
+		state->outtop = base;
+		return false;
+	}
+
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	push_stack_value(state, nil);
+	while (luau_next(state, -2) != 0)
+	{
+		base = luau_restorestack(state, base_offset);
+		const auto key = state->outtop[-2];
+		const auto value = state->outtop[-1];
+		const bool key_is_string =
+			(key.type == LUAU_STRING || key.type == deployed_string_tag)
+			&& key.value.as_uintptr != 0
+			&& !diagnostics::bad_read_ptr(reinterpret_cast<void*>(key.value.as_uintptr), 0x18);
+		if (!key_is_string || !is_function(value.type))
+		{
+			error = "exports-entry-shape";
+			state->outtop = base;
+			return false;
+		}
+		std::uint32_t length = 0;
+		std::memcpy(&length, reinterpret_cast<const void*>(key.value.as_uintptr + 0x14), 4);
+		if (length == 0 || length > export_hook::max_export_name_length
+			|| diagnostics::bad_read_ptr(
+				reinterpret_cast<void*>(key.value.as_uintptr), 0x18 + length))
+		{
+			error = "exports-name-length";
+			state->outtop = base;
+			return false;
+		}
+		const char* const text = reinterpret_cast<const char*>(key.value.as_uintptr + 0x18);
+		if (!export_hook::is_valid_export_name(text, length))
+		{
+			error = "exports-invalid-name";
+			state->outtop = base;
+			return false;
+		}
+		if (export_names.size() >= export_hook::max_export_hooks_per_addon)
+		{
+			error = "exports-too-many-entries";
+			state->outtop = base;
+			return false;
+		}
+		export_names.emplace_back(text, length);
+		--state->outtop;
+	}
+	state->outtop = luau_restorestack(state, base_offset);
+	std::sort(export_names.begin(), export_names.end());
+	export_names.erase(std::unique(export_names.begin(), export_names.end()), export_names.end());
 	return true;
 }
 
@@ -13578,6 +13676,7 @@ void run_guarded_protected_leaf(luau_State* state, void* raw_context) noexcept
 				bool transform_float_argument_absent_or_valid = true;
 				bool native_calls_absent_or_valid = true;
 				bool lua_calls_absent_or_valid = true;
+				bool exports_absent_or_valid = true;
 				if (hooks_valid)
 				{
 					state->outtop = guard_base() + 2;
@@ -13607,6 +13706,11 @@ void run_guarded_protected_leaf(luau_State* state, void* raw_context) noexcept
 					lua_calls_absent_or_valid =
 						(guard_base() + 2)->type == LUAU_NIL
 						|| is_table((guard_base() + 2)->type);
+					state->outtop = guard_base() + 2;
+					getfield(state, -1, "exports");
+					exports_absent_or_valid =
+						(guard_base() + 2)->type == LUAU_NIL
+						|| is_table((guard_base() + 2)->type);
 				}
 				hook_contract_valid = valid_target_hook_contract(
 					hooks_absent, hooks_valid, matches_ability_valid,
@@ -13614,7 +13718,8 @@ void run_guarded_protected_leaf(luau_State* state, void* raw_context) noexcept
 					after_card_valid, after_damage_valid,
 					transform_float_argument_absent_or_valid,
 					native_calls_absent_or_valid,
-					lua_calls_absent_or_valid);
+					lua_calls_absent_or_valid,
+					exports_absent_or_valid);
 			}
 			if (!activate_valid || !cleanup_valid || !hook_contract_valid)
 			{
@@ -16120,6 +16225,14 @@ TargetRootEntry inspect_target_root_entry(luau_State* state) noexcept
 	return entry;
 }
 
+void decorate_target_exports_for_settled_root(luau_State* state, const TargetRootEntry& entry) noexcept;
+bool ensure_export_hook_runtime(luau_State* state, void* manager, const std::uint32_t* name_handle);
+void decorate_target_exports(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* environment,
+	const std::vector<std::string>& export_names
+);
 TargetRootEntry settle_target_root_return(luau_State* state, TargetRootEntry entry) noexcept;
 void capture_target_root_closures(luau_State* state, const TargetRootEntry& entry) noexcept;
 // run a GC step: the executing root closure and every closure still held in
@@ -16390,6 +16503,7 @@ void vm_execute_detour(luau_State* state)
 	{
 		const auto settled_root = settle_target_root_return(state, target_root);
 		capture_target_root_closures(state, settled_root);
+		decorate_target_exports_for_settled_root(state, settled_root);
 		if (target_root.valid) queue_target_root_return(settled_root);
 		if (target_root.instance_watch) note_lua_call_instance_settled(settled_root);
 	}
@@ -17948,6 +18062,26 @@ bool activate_target_addons_locked(
 			target_addon_requires_native_callsite_adapters(
 				has_transform_float_argument);
 		candidate.requires_lua_call_hooks = !candidate.lua_call_requests.empty();
+		std::string export_hook_error;
+		if (!read_export_hook_requests(
+				state, candidate.addon, candidate.export_hook_names,
+				export_hook_error))
+		{
+			bool released = lifecycle_operation(
+				state, candidate.addon, nullptr);
+			for (const auto& previous : staged)
+			{
+				released = lifecycle_operation(
+					state, previous.addon, nullptr) && released;
+			}
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON ROLLBACK exports invalid addon="
+				<< candidate.addon.name << " reason=" << export_hook_error
+				<< " roots_released=" << released;
+			config::error(failure.str());
+			if (!released) subsystem_enabled.store(false, std::memory_order_release);
+			return false;
+		}
 		staged.emplace_back(std::move(candidate));
 	}
 
@@ -18052,6 +18186,29 @@ bool activate_target_addons_locked(
 	}
 	// Process-owned detours are never removed by a target generation change.
 	// Published generation handlers decide whether an installed detour is active.
+	if (!current.empty() && target_environment != nullptr)
+	{
+		std::vector<std::string> requested_exports;
+		for (const auto& addon : current)
+		{
+			for (const auto& exp : addon.export_hook_names)
+			{
+				requested_exports.push_back(exp);
+			}
+		}
+		if (!requested_exports.empty())
+		{
+			std::sort(requested_exports.begin(), requested_exports.end());
+			requested_exports.erase(
+				std::unique(requested_exports.begin(), requested_exports.end()),
+				requested_exports.end());
+			if (ensure_export_hook_runtime(state, manager, name_handle))
+			{
+				decorate_target_exports(
+					target_key, state, target_environment, requested_exports);
+			}
+		}
+	}
 	return true;
 }
 
@@ -19152,6 +19309,287 @@ void capture_target_root_closures(luau_State* state, const TargetRootEntry& entr
 			<< " closures=" << ctx.count
 			<< " vm=" << state->global_state;
 		config::verbose(line.str());
+	}
+}
+
+// ============================================================================
+// EXPORT_HOOK_API_V1: Yield-safe, stackable, F9-reloadable single-function
+// `around` / `replace` hooks on target module exports (`hooks.exports`).
+// ============================================================================
+
+bool module_api_read_key_arg(const luau_TValue& value, char (&out)[17]) noexcept;
+
+bool export_hook_read_name_arg(
+	const luau_TValue& value,
+	char (&out)[export_hook::max_export_name_length + 1]) noexcept
+{
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18))
+	{
+		return false;
+	}
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	if (length == 0 || length > export_hook::max_export_name_length
+		|| diagnostics::bad_read_ptr(
+			reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + length))
+	{
+		return false;
+	}
+	const char* const text = reinterpret_cast<const char*>(value.value.as_uintptr + 0x18);
+	if (!export_hook::is_valid_export_name(text, length))
+	{
+		return false;
+	}
+	std::memcpy(out, text, length);
+	out[length] = '\0';
+	return true;
+}
+
+int export_hook_get_wrappers_cfunc(luau_State* state)
+{
+	auto generation_dispatch = generation_dispatch_gate.try_dispatch();
+	if (!generation_dispatch || state == nullptr || state->intop == nullptr
+		|| state->outtop == nullptr || state->global_state == nullptr
+		|| getfield == nullptr || luau_createtable == nullptr
+		|| luau_settable == nullptr || check_stack == nullptr)
+	{
+		return 0;
+	}
+	if (luau_gettop(state) < 2)
+	{
+		return 0;
+	}
+	char key_hex[17]{};
+	char export_name[export_hook::max_export_name_length + 1]{};
+	std::uint64_t target_key = 0;
+	if (!module_api_read_key_arg(state->intop[0], key_hex)
+		|| !module_api::parse_content_key(key_hex, 16, target_key)
+		|| !export_hook_read_name_arg(state->intop[1], export_name))
+	{
+		return 0;
+	}
+
+	const auto& providers = hook_addons_snapshot(target_key, state->global_state);
+	if (providers.empty())
+	{
+		return 0;
+	}
+
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 8);
+	const auto base_offset = luau_savestack(state, state->outtop);
+
+	luau_TValue collected[export_hook::max_export_wrappers_per_call]{};
+	std::size_t count = 0;
+
+	for (const auto& addon : providers)
+	{
+		if (count >= export_hook::max_export_wrappers_per_call) break;
+		auto* base = luau_restorestack(state, base_offset);
+		state->outtop = base;
+		getfield(state, -10000, addon.registry_key.c_str());
+		base = luau_restorestack(state, base_offset);
+		if (!is_table(base->type)) continue;
+		getfield(state, -1, "hooks");
+		base = luau_restorestack(state, base_offset);
+		if (!is_table((base + 1)->type)) continue;
+		getfield(state, -1, "exports");
+		base = luau_restorestack(state, base_offset);
+		if (!is_table((base + 2)->type)) continue;
+		getfield(state, -1, export_name);
+		base = luau_restorestack(state, base_offset);
+		if (is_function((base + 3)->type))
+		{
+			collected[count++] = *(base + 3);
+		}
+	}
+
+	state->outtop = luau_restorestack(state, base_offset);
+	if (count == 0)
+	{
+		return 0;
+	}
+
+	luau_createtable(state, static_cast<int>(count), 0);
+	for (std::size_t i = 0; i != count; ++i)
+	{
+		luau_TValue idx{};
+		idx.type = LUAU_NUMBER;
+		idx.value.as_float = static_cast<float>(i + 1);
+		push_stack_value(state, idx);
+		push_stack_value(state, collected[i]);
+		luau_settable(state, -3);
+	}
+	return 1;
+}
+
+bool ensure_export_hook_runtime(
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle
+)
+{
+	if (state == nullptr || state->outtop == nullptr || getfield == nullptr
+		|| check_stack == nullptr)
+	{
+		return false;
+	}
+	const std::string reg_key(export_hook::runtime_registry_key);
+	const auto base_offset = luau_savestack(state, state->outtop);
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	getfield(state, -10000, reg_key.c_str());
+	const bool ready = is_table(state->outtop[-1].type);
+	state->outtop = luau_restorestack(state, base_offset);
+	if (ready) return true;
+
+	Chunk runtime;
+	runtime.name = "embedded-export-hook-runtime-v1";
+	if (game_version >= GV(44, 0, 0))
+	{
+		runtime.bytes.assign(
+			std::begin(export_hook_runtime_bytecode_u44),
+			std::end(export_hook_runtime_bytecode_u44));
+	}
+	else
+	{
+		runtime.bytes.assign(
+			std::begin(export_hook_runtime_bytecode),
+			std::end(export_hook_runtime_bytecode));
+	}
+	const bool passed = run_chunk(
+		runtime, state, &reg_key,
+		nullptr, true, manager, name_handle, true);
+	if (passed)
+	{
+		config::verbose("RENOVICE EXPORT_HOOK runtime READY");
+	}
+	else
+	{
+		config::error("RENOVICE EXPORT_HOOK runtime FAIL");
+	}
+	return passed;
+}
+
+void decorate_target_exports(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* environment,
+	const std::vector<std::string>& export_names
+)
+{
+	if (target_key == 0 || state == nullptr || state->outtop == nullptr
+		|| environment == nullptr || export_names.empty()
+		|| getfield == nullptr || luau_pushstring == nullptr
+		|| luau_pushcclosurek == nullptr || check_stack == nullptr)
+	{
+		return;
+	}
+
+	char key_hex[17]{};
+	module_api::format_content_key(target_key, key_hex);
+
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 10);
+	const auto base_offset = luau_savestack(state, state->outtop);
+
+	getfield(state, -10000, export_hook::runtime_registry_key);
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base->type))
+	{
+		state->outtop = base;
+		return;
+	}
+	getfield(state, -1, "wrap");
+	base = luau_restorestack(state, base_offset);
+	if (!is_function((base + 1)->type))
+	{
+		state->outtop = base;
+		return;
+	}
+	const luau_TValue wrap_fn = *(base + 1);
+	state->outtop = base;
+
+	if (!push_environment_table(state, environment, base))
+	{
+		state->outtop = base;
+		return;
+	}
+	const luau_TValue env_val = *base;
+	state->outtop = base;
+
+	luau_pushcclosurek(
+		state, &export_hook_get_wrappers_cfunc,
+		"RENOVICE.export-hook.getWrappers", 0, nullptr);
+	const luau_TValue getter_val = *base;
+	state->outtop = base;
+
+	luau_pushstring(state, key_hex);
+	const luau_TValue key_val = *base;
+	state->outtop = base;
+
+	for (const auto& exp : export_names)
+	{
+		if (!export_hook::is_valid_export_name(exp.c_str(), exp.size())) continue;
+		base = luau_restorestack(state, base_offset);
+		state->outtop = base;
+		luau_pushstring(state, exp.c_str());
+		const luau_TValue exp_val = *base;
+		state->outtop = base;
+
+		const luau_TValue args[4] = { env_val, getter_val, key_val, exp_val };
+		const bool ok = call_value(state, wrap_fn, args, 4, "export_hook.wrap");
+		if (ok)
+		{
+			std::ostringstream line;
+			line << "RENOVICE EXPORT_HOOK WRAP PASS key=" << key_hex
+				<< " export=" << exp << " vm=" << state->global_state;
+			config::verbose(line.str());
+		}
+	}
+	state->outtop = luau_restorestack(state, base_offset);
+}
+
+void decorate_target_exports_for_settled_root(
+	luau_State* state,
+	const TargetRootEntry& entry
+) noexcept
+{
+	if ((!entry.valid && !entry.instance_watch) || entry.target_key == 0
+		|| entry.environment == nullptr || state == nullptr
+		|| state->global_state == nullptr)
+	{
+		return;
+	}
+	try
+	{
+		std::vector<std::string> requested_exports;
+		{
+			std::lock_guard generation_lock(generation_mutex);
+			for (const auto& addon : active_target_addons)
+			{
+				if (addon.target_key == entry.target_key
+					&& addon.global_state == state->global_state)
+				{
+					for (const auto& exp : addon.export_hook_names)
+					{
+						requested_exports.push_back(exp);
+					}
+				}
+			}
+		}
+		if (requested_exports.empty()) return;
+		std::sort(requested_exports.begin(), requested_exports.end());
+		requested_exports.erase(
+			std::unique(requested_exports.begin(), requested_exports.end()),
+			requested_exports.end());
+		decorate_target_exports(
+			entry.target_key, state, entry.environment, requested_exports);
+	}
+	catch (...)
+	{
 	}
 }
 
