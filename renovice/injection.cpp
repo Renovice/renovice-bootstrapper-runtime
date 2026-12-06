@@ -26,6 +26,7 @@
 #include "settings_ui_core.hpp"
 #include "swf.hpp"
 #include "object_reflection.hpp"
+#include "module_api_core.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16119,7 +16120,8 @@ TargetRootEntry inspect_target_root_entry(luau_State* state) noexcept
 	return entry;
 }
 
-// Called immediately after a normal stock return, before any allocation can
+TargetRootEntry settle_target_root_return(luau_State* state, TargetRootEntry entry) noexcept;
+void capture_target_root_closures(luau_State* state, const TargetRootEntry& entry) noexcept;
 // run a GC step: the executing root closure and every closure still held in
 // its dead register window are unswept memory. The published environment is
 // chosen by the unit-tested child-closure rule (injection_core.hpp): the
@@ -16387,6 +16389,7 @@ void vm_execute_detour(luau_State* state)
 	if (target_root.valid || target_root.instance_watch)
 	{
 		const auto settled_root = settle_target_root_return(state, target_root);
+		capture_target_root_closures(state, settled_root);
 		if (target_root.valid) queue_target_root_return(settled_root);
 		if (target_root.instance_watch) note_lua_call_instance_settled(settled_root);
 	}
@@ -18997,6 +19000,444 @@ void publish_object_api(luau_State* state)
 }
 // END OBJECT_REFLECTION_LUA_API
 
+// BEGIN MODULE_CLOSURE_API_V1
+// Universal module-level closure capture & lookup API (`_T.RENOVICE.module`).
+// Captures module-level child closures of loaded target modules directly into
+// the VM-owned Lua registry table `RENOVICE.module-closures.v1`, so C++ retains
+// zero raw `Closure*` pointers across GC or F9 generations.
+struct ModuleClosurePublishContext
+{
+	char key_hex[17]{};
+	std::int32_t proto_ids[module_api::max_captured_closures_per_root]{};
+	luau_TValue closures[module_api::max_captured_closures_per_root]{};
+	std::size_t count = 0;
+	bool completed = false;
+	module_api::PublishFailure failure = module_api::PublishFailure::none;
+};
+static_assert(std::is_trivially_copyable_v<ModuleClosurePublishContext>);
+
+// Destructor-free protected leaf: stores `{ [proto_id] = closure }` into
+// `registry["RENOVICE.module-closures.v1"][key_hex]` inside the DE VM.
+void module_closures_publish_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ModuleClosurePublishContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| check_stack == nullptr || luau_createtable == nullptr
+		|| luau_settable == nullptr || getfield == nullptr || setfield == nullptr
+		|| context->count == 0 || context->count > module_api::max_captured_closures_per_root
+		|| check_stack(state, 10) == 0)
+	{
+		if (context != nullptr)
+		{
+			context->failure = module_api::PublishFailure::prerequisite;
+			context->completed = true;
+		}
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, module_api::registry_closures_key);
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base[0].type))
+	{
+		state->outtop = base;
+		luau_createtable(state, 0, 16);
+		base = luau_restorestack(state, base_offset);
+		if (!append_game_vm_stack_value(state, base[0]))
+		{
+			state->outtop = base;
+			context->failure = module_api::PublishFailure::stack_capacity;
+			context->completed = true;
+			return;
+		}
+		setfield(state, -10000, module_api::registry_closures_key);
+	}
+	// base[0] = registry root table; create base[1] = per-module { [proto_id] = closure }.
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 1;
+	luau_createtable(state, 0, static_cast<int>(context->count));
+	for (std::size_t i = 0; i != context->count; ++i)
+	{
+		if (!luau_push_number(state, static_cast<float>(context->proto_ids[i]))
+			|| !append_game_vm_stack_value(state, context->closures[i]))
+		{
+			state->outtop = luau_restorestack(state, base_offset);
+			context->failure = module_api::PublishFailure::stack_capacity;
+			context->completed = true;
+			return;
+		}
+		luau_settable(state, -3);
+	}
+	setfield(state, -2, context->key_hex);
+	state->outtop = luau_restorestack(state, base_offset);
+	context->completed = true;
+}
+
+void capture_target_root_closures(luau_State* state, const TargetRootEntry& entry) noexcept
+{
+	if ((!entry.valid && !entry.instance_watch) || entry.target_key == 0
+		|| entry.closure == nullptr || entry.root_proto == nullptr
+		|| state == nullptr || entry.register_base_offset < 0 || entry.register_count == 0
+		|| diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->stack == nullptr || state->stack_last == nullptr)
+	{
+		return;
+	}
+	auto* const base = luau_restorestack(state, entry.register_base_offset);
+	if (base < state->stack || base + entry.register_count > state->stack_last
+		|| diagnostics::bad_read_ptr(base, entry.register_count * sizeof(luau_TValue)))
+	{
+		return;
+	}
+
+	ModuleClosurePublishContext ctx{};
+	module_api::format_content_key(entry.target_key, ctx.key_hex);
+
+	{
+		auto execution = acquire_target_execution_snapshot();
+		if (!execution) return;
+		const TargetExecutionIdentity* matched = nullptr;
+		for (const auto& id : execution.snapshot->identities)
+		{
+			if (id.target_key == entry.target_key
+				&& id.global_state == entry.global_state
+				&& id.root_proto == entry.root_proto
+				&& !id.prototypes.empty())
+			{
+				matched = &id;
+				break;
+			}
+		}
+		if (matched == nullptr) return;
+
+		std::vector<module_api::ProtoAddressBinding> bindings;
+		bindings.reserve(matched->prototypes.size());
+		for (const auto& rec : matched->prototypes)
+		{
+			bindings.push_back({rec.address, rec.bytecode_id});
+		}
+
+		for (std::uint32_t i = 0; i != entry.register_count; ++i)
+		{
+			luau_Closure* child = nullptr;
+			if (!readable_lua_closure(base[i], child) || child == entry.closure
+				|| diagnostics::bad_read_ptr(child, offsetof(luau_Closure, l.uprefs))
+				|| child->isC || child->l.p == nullptr)
+			{
+				continue;
+			}
+			const auto proto_id = module_api::resolve_child_proto_id(
+				reinterpret_cast<std::uintptr_t>(child->l.p),
+				reinterpret_cast<std::uintptr_t>(entry.root_proto),
+				bindings.data(), bindings.size());
+			if (proto_id < 0) continue;
+			const std::size_t slot = ctx.count;
+			if (module_api::record_unique_capture_id(
+				proto_id, ctx.proto_ids, ctx.count, module_api::max_captured_closures_per_root))
+			{
+				ctx.closures[slot] = base[i];
+			}
+		}
+	}
+
+	if (ctx.count == 0) return;
+
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &module_closures_publish_leaf, &ctx);
+	if (protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && ctx.completed
+		&& ctx.failure == module_api::PublishFailure::none)
+	{
+		std::ostringstream line;
+		line << "RENOVICE MODULE_API CAPTURE PASS key=" << ctx.key_hex
+			<< " closures=" << ctx.count
+			<< " vm=" << state->global_state;
+		config::verbose(line.str());
+	}
+}
+
+bool module_api_read_key_arg(const luau_TValue& value, char (&out)[17]) noexcept
+{
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| value.value.as_uintptr > (std::numeric_limits<std::uintptr_t>::max)() - 0x18
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + 17))
+	{
+		return false;
+	}
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	const char* const text = reinterpret_cast<const char*>(value.value.as_uintptr + 0x18);
+	std::uint64_t parsed = 0;
+	if (length != 16 || text[16] != '\0' || !module_api::parse_content_key(text, 16, parsed))
+	{
+		return false;
+	}
+	std::memcpy(out, text, 17);
+	return true;
+}
+
+int module_api_return_error(luau_State* state, const char* reason) noexcept
+{
+	if (state == nullptr || luau_pushstring == nullptr || check_stack == nullptr
+		|| check_stack(state, 2) == 0)
+	{
+		return 0;
+	}
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	if (!append_game_vm_stack_value(state, nil)) return 0;
+	luau_pushstring(state, reason);
+	return 2;
+}
+
+// _T.RENOVICE.module.getFunction(contentKey: string, protoId: number) -> (function | nil, string?)
+int module_api_get_function(luau_State* state) noexcept
+{
+	if (state == nullptr || state->intop == nullptr || state->outtop == nullptr
+		|| state->outtop < state->intop || check_stack == nullptr || getfield == nullptr
+		|| luau_gettable == nullptr || luau_pushstring == nullptr || check_stack(state, 6) == 0)
+	{
+		return 0;
+	}
+	if (captured_owner_thread.load(std::memory_order_acquire) != GetCurrentThreadId())
+	{
+		return module_api_return_error(state, "wrong-thread");
+	}
+	const auto argc = static_cast<std::size_t>(state->outtop - state->intop);
+	char key_hex[17]{};
+	if (argc < 1 || !module_api_read_key_arg(state->intop[0], key_hex))
+	{
+		return module_api_return_error(state, "invalid-key");
+	}
+	std::int32_t proto_id = 0;
+	if (argc < 2 || state->intop[1].type != LUAU_NUMBER
+		|| !module_api::parse_proto_id(state->intop[1].value.as_float, proto_id))
+	{
+		return module_api_return_error(state, "invalid-proto");
+	}
+	getfield(state, -10000, module_api::registry_closures_key);
+	if (!is_table(state->outtop[-1].type))
+	{
+		--state->outtop;
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	getfield(state, -1, key_hex);
+	if (!is_table(state->outtop[-1].type))
+	{
+		state->outtop -= 2;
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	if (!luau_push_number(state, static_cast<float>(proto_id)))
+	{
+		state->outtop -= 2;
+		return module_api_return_error(state, "stack-capacity");
+	}
+	luau_gettable(state, -2);
+	const luau_TValue found = state->outtop[-1];
+	state->outtop -= 3;
+	if (!is_function(found.type))
+	{
+		return module_api_return_error(state, "proto-not-captured");
+	}
+	return append_game_vm_stack_value(state, found) ? 1 : 0;
+}
+
+// _T.RENOVICE.module.listFunctions(contentKey: string) -> ({number} | nil, string?)
+int module_api_list_functions(luau_State* state) noexcept
+{
+	if (state == nullptr || state->intop == nullptr || state->outtop == nullptr
+		|| state->outtop < state->intop || check_stack == nullptr || getfield == nullptr
+		|| luau_createtable == nullptr || luau_settable == nullptr || luau_next == nullptr
+		|| luau_pushstring == nullptr || check_stack(state, 8) == 0)
+	{
+		return 0;
+	}
+	if (captured_owner_thread.load(std::memory_order_acquire) != GetCurrentThreadId())
+	{
+		return module_api_return_error(state, "wrong-thread");
+	}
+	const auto argc = static_cast<std::size_t>(state->outtop - state->intop);
+	char key_hex[17]{};
+	if (argc < 1 || !module_api_read_key_arg(state->intop[0], key_hex))
+	{
+		return module_api_return_error(state, "invalid-key");
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, module_api::registry_closures_key);
+	if (!is_table(state->outtop[-1].type))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	getfield(state, -1, key_hex);
+	if (!is_table(state->outtop[-1].type))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	// base[0] = root, base[1] = module_table, base[2] = result_array
+	luau_createtable(state, 16, 0);
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	if (!append_game_vm_stack_value(state, nil))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		return module_api_return_error(state, "stack-capacity");
+	}
+	std::size_t out_index = 1;
+	while (luau_next(state, -3) != 0)
+	{
+		const luau_TValue k = state->outtop[-2];
+		--state->outtop; // pop value, keep key for next iteration
+		if (k.type == LUAU_NUMBER)
+		{
+			if (!luau_push_number(state, static_cast<float>(out_index++))
+				|| !append_game_vm_stack_value(state, k))
+			{
+				state->outtop = luau_restorestack(state, base_offset);
+				return module_api_return_error(state, "stack-capacity");
+			}
+			luau_settable(state, -4);
+		}
+	}
+	auto* const base = luau_restorestack(state, base_offset);
+	const luau_TValue result_table = base[2];
+	state->outtop = base;
+	return append_game_vm_stack_value(state, result_table) ? 1 : 0;
+}
+
+// _T.RENOVICE.module.listModules() -> {string}
+int module_api_list_modules(luau_State* state) noexcept
+{
+	if (state == nullptr || state->outtop == nullptr || check_stack == nullptr
+		|| getfield == nullptr || luau_createtable == nullptr || luau_settable == nullptr
+		|| luau_next == nullptr || luau_pushstring == nullptr || check_stack(state, 8) == 0)
+	{
+		return 0;
+	}
+	if (captured_owner_thread.load(std::memory_order_acquire) != GetCurrentThreadId())
+	{
+		return module_api_return_error(state, "wrong-thread");
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, module_api::registry_closures_key);
+	luau_createtable(state, 8, 0);
+	auto* base = luau_restorestack(state, base_offset);
+	if (is_table(base[0].type))
+	{
+		luau_TValue nil{};
+		nil.type = LUAU_NIL;
+		if (append_game_vm_stack_value(state, nil))
+		{
+			std::size_t out_index = 1;
+			while (luau_next(state, -3) != 0)
+			{
+				const luau_TValue k = state->outtop[-2];
+				--state->outtop;
+				if (k.type == LUAU_STRING || k.type == deployed_string_tag)
+				{
+					if (!luau_push_number(state, static_cast<float>(out_index++))
+						|| !append_game_vm_stack_value(state, k))
+					{
+						break;
+					}
+					luau_settable(state, -4);
+				}
+			}
+		}
+	}
+	base = luau_restorestack(state, base_offset);
+	const luau_TValue result_table = base[1];
+	state->outtop = base;
+	return append_game_vm_stack_value(state, result_table) ? 1 : 0;
+}
+
+struct ModuleApiPublishContext
+{
+	bool completed = false;
+	bool kept = false;
+	module_api::PublishFailure failure = module_api::PublishFailure::none;
+};
+static_assert(std::is_trivially_copyable_v<ModuleApiPublishContext>);
+
+// Destructor-free: attaches `.module` onto the rooted `_T.RENOVICE` table.
+void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ModuleApiPublishContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| check_stack == nullptr || luau_createtable == nullptr
+		|| luau_pushcclosurek == nullptr || getfield == nullptr || setfield == nullptr
+		|| check_stack(state, 8) == 0)
+	{
+		if (context != nullptr)
+		{
+			context->failure = module_api::PublishFailure::prerequisite;
+			context->completed = true;
+		}
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, object_api_registry_key);
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base[0].type))
+	{
+		state->outtop = base;
+		context->failure = module_api::PublishFailure::api_table_missing;
+		context->completed = true;
+		return;
+	}
+	getfield(state, -1, module_api::shared_module_field);
+	base = luau_restorestack(state, base_offset);
+	if (is_table(base[1].type))
+	{
+		context->kept = true;
+		state->outtop = base;
+		context->completed = true;
+		return;
+	}
+	state->outtop = base + 1;
+	luau_createtable(state, 0, 3);
+	luau_pushcclosurek(state, &module_api_get_function, "RENOVICE.module.getFunction", 0, nullptr);
+	setfield(state, -2, "getFunction");
+	luau_pushcclosurek(state, &module_api_list_functions, "RENOVICE.module.listFunctions", 0, nullptr);
+	setfield(state, -2, "listFunctions");
+	luau_pushcclosurek(state, &module_api_list_modules, "RENOVICE.module.listModules", 0, nullptr);
+	setfield(state, -2, "listModules");
+	setfield(state, -2, module_api::shared_module_field);
+	getfield(state, -1, module_api::shared_module_field);
+	base = luau_restorestack(state, base_offset);
+	const bool exact = state->outtop == base + 2 && is_table(base[1].type);
+	state->outtop = base;
+	if (!exact) context->failure = module_api::PublishFailure::readback_mismatch;
+	context->completed = true;
+}
+
+void publish_module_api(luau_State* state)
+{
+	ModuleApiPublishContext context;
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &module_api_publish_leaf, &context);
+	const bool passed = protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && context.completed
+		&& context.failure == module_api::PublishFailure::none;
+	if (passed)
+	{
+		std::ostringstream line;
+		line << "RENOVICE MODULE_API PUBLISH PASS field=_T.RENOVICE." << module_api::shared_module_field
+			<< " root=" << module_api::registry_closures_key
+			<< " action=" << (context.kept ? "kept" : "created")
+			<< " vm=" << state->global_state;
+		config::verbose(line.str());
+		return;
+	}
+	config::error(std::string("RENOVICE MODULE_API PUBLISH FAIL reason=")
+		+ module_api::publish_failure_label(context.failure)
+		+ " status=" + std::to_string(protected_result.status)
+		+ " admitted=" + (protected_result.admitted ? "1" : "0")
+		+ " scope=capability-local generation=continues");
+}
+// END MODULE_CLOSURE_API_V1
+
 bool apply_generation(
 	const std::vector<Chunk>& candidate,
 	const std::vector<std::uint64_t>& candidate_target_keys,
@@ -19033,6 +19474,7 @@ bool apply_generation(
 	// generation runs, so Inject scripts and addons see it at load and activate.
 	// Capability-local: its failure never rolls the generation back.
 	publish_object_api(state);
+	publish_module_api(state);
 	const bool managed_generation_reused =
 		unchanged_managed_generation_can_reuse_roots(
 			active_chunks, candidate, active_addons);

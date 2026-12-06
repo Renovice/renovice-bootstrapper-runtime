@@ -8,8 +8,8 @@ Linking...
 swf
 script_control
 riven
-replacement_settings
 replacements
+replacement_settings
 packages
 object_reflection
 live_literals
