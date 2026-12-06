@@ -75,6 +75,9 @@ struct LoadedTarget
 
 std::mutex loaded_targets_mutex;
 std::unordered_map<std::uint64_t, LoadedTarget> loaded_targets;
+constexpr std::size_t max_stock_hot_contexts = 512;
+std::unordered_map<std::uint64_t, std::vector<LoadedContext>> stock_hot_contexts;
+std::vector<std::uint64_t> stock_hot_order;
 std::vector<std::uint64_t> prepared_changed_keys;
 std::vector<std::uint64_t> committed_changed_keys;
 std::unordered_map<std::uint64_t, std::uint64_t> unresolved_refreshes;
@@ -102,6 +105,7 @@ struct ActiveModuleLoad
 	std::uint32_t name_handle[2]{};
 	std::vector<unsigned char> original;
 	bool target_valid = false;
+	bool stock_record_only = false;
 	bool replacement_undumped = false;
 };
 
@@ -588,7 +592,6 @@ void begin_module_load(void* manager, void* descriptor, std::uint64_t observed_b
 	const bool known_target = should_capture_module_load(
 		available_replacement,
 		active_replacement, previously_loaded, unresolved_refresh);
-	if (!known_target) return;
 	active.manager = manager;
 	active.identity = {
 		key,
@@ -599,6 +602,14 @@ void begin_module_load(void* manager, void* descriptor, std::uint64_t observed_b
 	};
 	active.name_handle[0] = name_handle[0];
 	active.name_handle[1] = name_handle[1];
+	if (!known_target)
+	{
+		// Lightweight dev hot-reload recording: remembers only the 48-byte context
+		// (no bytecode copy) so a brand-new replacement dropped mid-session can
+		// hot-swap in-place on F9 without restarting Warframe.
+		active.stock_record_only = true;
+		return;
+	}
 	active.original.assign(body, body + size);
 	active.target_valid = true;
 }
@@ -628,6 +639,42 @@ void complete_module_load(void* manager, void* descriptor)
 	}
 	if (!active.target_valid)
 	{
+		if (active.stock_record_only && active.identity.key != 0)
+		{
+			std::lock_guard lock(loaded_targets_mutex);
+			auto it = stock_hot_contexts.find(active.identity.key);
+			if (it == stock_hot_contexts.end())
+			{
+				if (stock_hot_contexts.size() >= max_stock_hot_contexts && !stock_hot_order.empty())
+				{
+					stock_hot_contexts.erase(stock_hot_order.front());
+					stock_hot_order.erase(stock_hot_order.begin());
+				}
+				stock_hot_order.push_back(active.identity.key);
+				it = stock_hot_contexts.emplace(active.identity.key, std::vector<LoadedContext>{}).first;
+			}
+			LoadedContext context;
+			context.manager = active.manager;
+			context.descriptor = active.descriptor;
+			context.global_state = const_cast<luau_GlobalState*>(
+				static_cast<const luau_GlobalState*>(active.identity.global_state));
+			context.name_handle[0] = active.name_handle[0];
+			context.name_handle[1] = active.name_handle[1];
+			context.owner_thread = active.identity.owner_thread;
+			const auto dup = std::find_if(
+				it->second.begin(), it->second.end(),
+				[&](const LoadedContext& existing)
+				{
+					return existing.manager == context.manager
+						&& existing.descriptor == context.descriptor
+						&& existing.global_state == context.global_state;
+				});
+			if (dup == it->second.end())
+			{
+				if (it->second.size() < 8) it->second.push_back(context);
+			}
+			else *dup = context;
+		}
 		return;
 	}
 	std::size_t satisfied = 0;
@@ -801,12 +848,26 @@ bool reexecute_changed_loaded(luau_State* state)
 		changed = committed_changed_keys.size();
 		for (const auto key : committed_changed_keys)
 		{
-			const auto target = loaded_targets.find(key);
+			auto target = loaded_targets.find(key);
 			if (target == loaded_targets.end())
 			{
-				unresolved_refreshes[key] = generation;
-				++unavailable;
-				continue;
+				// Promote a bounded stock-module context when a brand-new replacement
+				// is dropped mid-session so F9 hot-swaps it in-place without restart.
+				const auto stock_it = stock_hot_contexts.find(key);
+				if (stock_it != stock_hot_contexts.end() && !stock_it->second.empty()
+					&& snapshot->find(key) != snapshot->end())
+				{
+					auto& promoted = loaded_targets[key];
+					promoted.contexts = stock_it->second;
+					stock_hot_contexts.erase(stock_it);
+					target = loaded_targets.find(key);
+				}
+				else
+				{
+					unresolved_refreshes[key] = generation;
+					++unavailable;
+					continue;
+				}
 			}
 			const auto replacement = effective_replacement(
 				*snapshot, *literal_plans, key, target->second.original, "refresh");
