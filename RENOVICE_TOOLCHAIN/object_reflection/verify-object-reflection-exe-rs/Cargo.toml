@@ -1,0 +1,8 @@
+[package]
+name = "verify-object-reflection-exe-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Independent Rust + iced-x86 exe-structural gate for OBJECT_REFLECTION_V1"
+
+[dependencies]
+iced-x86 = "1.21"

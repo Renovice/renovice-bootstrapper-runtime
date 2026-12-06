@@ -79,25 +79,21 @@ finally {
 }
 Require ($resolvedLines.Count -eq $images.Count) "resolver: every client image resolved ($($resolvedLines.Count)/$($images.Count))"
 
-# 2. Independent exe-structural gate.
+# 2. Independent exe-structural gate (Rust + iced-x86; replaces legacy Python capstone/pefile script).
 if ($images.Count -ne 0) {
-    # The build shell puts MSYS2 first on PATH; pick the first interpreter that has capstone and pefile.
-    $python = $null
-    foreach ($candidate in @(Get-Command python, py, python3 -All -ErrorAction SilentlyContinue)) {
-        $savedEap = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try { & $candidate.Source -c "import capstone, pefile" 2>&1 | Out-Null } finally { $ErrorActionPreference = $savedEap }
-        if ($LASTEXITCODE -eq 0) { $python = $candidate; break }
+    $rsCrate = Join-Path $gateDir 'verify-object-reflection-exe-rs'
+    $rsExe = Join-Path $rsCrate 'target\release\verify-object-reflection-exe-rs.exe'
+    if (-not (Test-Path -LiteralPath $rsExe)) {
+        & cargo build --release --manifest-path (Join-Path $rsCrate 'Cargo.toml')
+        Require ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $rsExe)) 'verify-object-reflection-exe-rs builds cleanly'
     }
-    Require ($null -ne $python) 'python with capstone and pefile available for the exe-structural gate'
-    Write-Output "INFO`tpython $($python.Source)"
-    $script = Join-Path $gateDir 'verify_object_reflection_exe.py'
+    Write-Output "INFO`trust-gate $rsExe"
     for ($i = 0; $i -lt $images.Count; $i++) {
         $line = $resolvedLines | Where-Object { $_.EndsWith(" image=$($images[$i])") } | Select-Object -First 1
         Require ($null -ne $line) "resolver line for $($images[$i])"
         $savedEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { $exeOutput = @(& $python.Source $script $images[$i] $line 2>&1 | ForEach-Object { $_.ToString() }) }
+        try { $exeOutput = @(& $rsExe $images[$i] $line 2>&1 | ForEach-Object { $_.ToString() }) }
         finally { $ErrorActionPreference = $savedEap }
         $exeExit = $LASTEXITCODE
         $exeOutput | Write-Output

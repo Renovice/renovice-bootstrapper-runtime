@@ -1,7 +1,7 @@
 # Deprecated Legacy Scripts
 
-Scripts moved here are superseded one-off or legacy Python helpers that are no longer invoked by `build-private-rs` or any active verification gate:
+All Python scripts formerly in `RENOVICE_TOOLCHAIN/` have been retired or replaced with Rust:
 
-- `migrate_layout_v2.py` — one-time legacy V1 -> V2 LuaScripts folder migration helper (no longer called by any build or gate; V2 layout is verified natively by `RENOVICE_TOOLCHAIN/layout/verify_layout_v2.cpp`).
-
-Active gates that still depend on Python (`verify_object_reflection_exe.py` for capstone PE disassembly and `native_update/synthetic/make_synthetic.py`) remain in place until lazily replaced on demand.
+- `migrate_layout_v2.py` — one-time legacy V1 -> V2 LuaScripts migration helper (superseded by `layout/verify_layout_v2.cpp`).
+- `verify_object_reflection_exe.py` — replaced by native Rust + `iced-x86` gate `object_reflection/verify-object-reflection-exe-rs` (zero Python/capstone/pefile dependency, ~25x faster).
+- `make_synthetic.py` — orphaned legacy synthetic generator whose Python `nu_image`/`test_native_update.py` harness was already retired.
