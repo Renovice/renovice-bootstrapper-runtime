@@ -6,7 +6,11 @@
 #       --out ..\..\..\..\..\work\native-update\runs\<build> --apply --build
 # Contract: work\research\update-resilience\NATIVE_INTERFACE.md (workspace).
 $ErrorActionPreference = 'Stop'
-$python = (Get-Command python -ErrorAction SilentlyContinue)
-if (-not $python) { $python = (Get-Command py -ErrorAction Stop) }
-& $python.Source (Join-Path $PSScriptRoot 'renovice_native_update.py') @args
+$rsDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'native_update_rs'
+$exe = Join-Path $rsDir 'target\release\renovice-native-update.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    Push-Location $rsDir
+    try { cargo build --release; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
+}
+& $exe @args
 exit $LASTEXITCODE
