@@ -29,6 +29,7 @@
 #include "module_api_core.hpp"
 #include "export_hook_core.hpp"
 #include "export_hook_runtime_bytecode.hpp"
+#include "../owf_label_replacements.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19798,7 +19799,86 @@ struct ModuleApiPublishContext
 };
 static_assert(std::is_trivially_copyable_v<ModuleApiPublishContext>);
 
-// Destructor-free: attaches `.module` onto the rooted `_T.RENOVICE` table.
+// _T.RENOVICE.labels.{set, clear, clearAll} — live localized string overrides
+// backed by OpenWF's owf_label_replacements (Preserves Label Replacements.pluto).
+bool labels_api_read_string_arg(
+	const luau_TValue& value,
+	std::size_t max_len,
+	std::string& out) noexcept
+{
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18))
+	{
+		return false;
+	}
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	if (length > max_len
+		|| diagnostics::bad_read_ptr(
+			reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + length))
+	{
+		return false;
+	}
+	try
+	{
+		out.assign(reinterpret_cast<const char*>(value.value.as_uintptr + 0x18), length);
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+int labels_api_set(luau_State* state)
+{
+	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 2)
+	{
+		return 0;
+	}
+	std::string tag;
+	std::string text;
+	const bool ok = labels_api_read_string_arg(state->intop[0], 256, tag)
+		&& !tag.empty()
+		&& labels_api_read_string_arg(state->intop[1], 4096, text)
+		&& set_renovice_label_override(tag, text);
+	luau_TValue res{};
+	res.type = LUAU_BOOL;
+	res.value.as_bool = ok ? 1u : 0u;
+	push_stack_value(state, res);
+	return 1;
+}
+
+int labels_api_clear(luau_State* state)
+{
+	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 1)
+	{
+		return 0;
+	}
+	std::string tag;
+	const bool ok = labels_api_read_string_arg(state->intop[0], 256, tag)
+		&& !tag.empty()
+		&& clear_renovice_label_override(tag);
+	luau_TValue res{};
+	res.type = LUAU_BOOL;
+	res.value.as_bool = ok ? 1u : 0u;
+	push_stack_value(state, res);
+	return 1;
+}
+
+int labels_api_clear_all(luau_State* state)
+{
+	if (state == nullptr) return 0;
+	clear_all_renovice_label_overrides();
+	luau_TValue res{};
+	res.type = LUAU_BOOL;
+	res.value.as_bool = 1u;
+	push_stack_value(state, res);
+	return 1;
+}
+
+// Destructor-free: attaches `.module` and `.labels` onto the rooted `_T.RENOVICE` table.
 void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 {
 	auto* const context = static_cast<ModuleApiPublishContext*>(raw_context);
@@ -19842,6 +19922,15 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 	luau_pushcclosurek(state, &module_api_list_modules, "RENOVICE.module.listModules", 0, nullptr);
 	setfield(state, -2, "listModules");
 	setfield(state, -2, module_api::shared_module_field);
+	// Also attach `_T.RENOVICE.labels = { set, clear, clearAll }`
+	luau_createtable(state, 0, 3);
+	luau_pushcclosurek(state, &labels_api_set, "RENOVICE.labels.set", 0, nullptr);
+	setfield(state, -2, "set");
+	luau_pushcclosurek(state, &labels_api_clear, "RENOVICE.labels.clear", 0, nullptr);
+	setfield(state, -2, "clear");
+	luau_pushcclosurek(state, &labels_api_clear_all, "RENOVICE.labels.clearAll", 0, nullptr);
+	setfield(state, -2, "clearAll");
+	setfield(state, -2, "labels");
 	getfield(state, -1, module_api::shared_module_field);
 	base = luau_restorestack(state, base_offset);
 	const bool exact = state->outtop == base + 2 && is_table(base[1].type);

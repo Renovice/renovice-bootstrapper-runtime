@@ -1,5 +1,6 @@
 #include "owf_label_replacements.hpp"
 
+#include <string>
 #include <joaat.hpp>
 #include <ObfusString.hpp>
 #include <string.hpp>
@@ -13,6 +14,39 @@
 using namespace soup;
 
 static lua_State* L;
+static std::unordered_map<std::string, std::string> renovice_label_overrides;
+
+bool set_renovice_label_override(std::string_view tag, std::string_view text)
+{
+	if (tag.empty() || tag.size() > 256 || text.size() > 4096)
+	{
+		return false;
+	}
+	std::lock_guard lock(label_replacements_mtx);
+	if (renovice_label_overrides.size() >= 1024
+		&& renovice_label_overrides.find(std::string(tag)) == renovice_label_overrides.end())
+	{
+		return false;
+	}
+	renovice_label_overrides[std::string(tag)] = std::string(text);
+	return true;
+}
+
+bool clear_renovice_label_override(std::string_view tag)
+{
+	if (tag.empty() || tag.size() > 256)
+	{
+		return false;
+	}
+	std::lock_guard lock(label_replacements_mtx);
+	return renovice_label_overrides.erase(std::string(tag)) != 0;
+}
+
+void clear_all_renovice_label_overrides()
+{
+	std::lock_guard lock(label_replacements_mtx);
+	renovice_label_overrides.clear();
+}
 
 void load_label_replacements()
 {
@@ -60,6 +94,15 @@ const char* do_label_replacements(const char* str_data, size_t str_size, const c
 {
 	const char* ret = nullptr;
 	std::lock_guard lock(label_replacements_mtx);
+	if (!renovice_label_overrides.empty() && loctag_data != nullptr && loctag_size > 0 && loctag_size <= 256)
+	{
+		if (auto it = renovice_label_overrides.find(std::string(loctag_data, loctag_size));
+			it != renovice_label_overrides.end())
+		{
+			out_size = it->second.size();
+			return fossilise_string(it->second.data(), out_size)->data;
+		}
+	}
 	if (L)
 	{
 		// Stack now: func

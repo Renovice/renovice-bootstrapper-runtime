@@ -2,6 +2,7 @@
 
 #define LABEL_REPLACEMENTS true
 
+#include <string_view>
 #include <unordered_map>
 
 #include <alloc.hpp>
@@ -37,3 +38,6 @@ inline soup::Mutex label_replacements_mtx;
 
 extern void load_label_replacements();
 extern const char* do_label_replacements(const char* str_data, size_t str_size, const char* loctag_data, size_t loctag_size, size_t& out_size);
+extern bool set_renovice_label_override(std::string_view tag, std::string_view text);
+extern bool clear_renovice_label_override(std::string_view tag);
+extern void clear_all_renovice_label_overrides();
