@@ -12,13 +12,15 @@
 #         one inline `t = {field = value, ..., value, ...}` constructor wherever the whole table is built at one site,
 #         same runtime values and evaluation order, just fewer statements. See verify_script_settings_render.ps1's
 #         List CreateList/Redraw checks (updated 2026-10-27 for the same reason).
+#         renders re-pinned again 2026-12-06 for derecomp a976a79db835dac1cb73cee73ffede083994cb47a03eda2ec2760dbee266add3
+#         (de-luau-toolchain main e400cd9, 100.00% CONST-ID/CFG-ID/DATAFLOW-ID certified). Stock bytecode hashes unchanged.
 # fixture r2: ScriptSettingsBridgeV1.luau at fb9655e (compiles to the installed 2e337a43 bytes)
 # fixture r3: ScriptSettingsBridgeV1.luau at cf5ee2e (compiles to the installed 739d8177 bytes)
 # fixture r4: ScriptSettingsBridgeV1.luau at 1a67d99 (compiles to the installed 7b9b9950 bytes)
 stock	Lotus_Interface_ThemedGenericSettings	397f46de090dc55d31ba493dc22d91b17680e4a4d2341bb335450d5d07ab2d3d
 stock	EE_Interface_Components_List	2f5237c67640ead0bdca78e71b69ba5f44728159808184acca965327b651345c
-render	Lotus_Interface_ThemedGenericSettings	7ea64441990fdba31a9a702d73df8ced74796201d6195f90dda16bb9f1cf86b3
-render	EE_Interface_Components_List	115060eaa2485d55edbcd439f4e3b880c32f3eb91b6b35d27bd32cb3ddeda984
+render	Lotus_Interface_ThemedGenericSettings	ac4adba1425f8e685cd658c529f53850bfc7e444d685aa35e3d6344300273afd
+render	EE_Interface_Components_List	529ec517b12c1ea1cfa814fe7f851207ecb5c13f68e1c06c8993a3e2c22e6d48
 render	ScriptSettingsBridgeV1.r2-2e337a43	e947f065f0631f5d0a9cb1cd39cdbceaa5f61d6b9dc1eb022a4db9dbbc18fa6d
 render	ScriptSettingsBridgeV1.r3-739d8177	e1b6e8bb30be7142b835f7186e14148785615a74aae4cc9da78199083b96b0f3
 render	ScriptSettingsBridgeV1.r4-7b9b9950	e57781feca61a86e24bceb7d38fee0fd8fd6f342a8df960bfe4b0ea497373e9d

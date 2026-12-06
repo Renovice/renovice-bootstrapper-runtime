@@ -107,6 +107,7 @@
 		<li><code>logout_on_request_failure</code> — If false, the game will ignore HTTP request failures/timeouts instead of forcing a logout.</li>
 		<li><code>fov_override</code> — If not 0, overrides the game's FOV setting. You can use any value from 1 to 226.</li>
 		<li><code>forced_profile_dir</code> — An absolute path to a folder that will be used to read and write your game settings. Notably, this can be used to have the same settings regardless of username.</li>
+		<li><code>unencrypted_settings</code> — If true, the game settings file (<code>settings</code> in the profile dir) is saved as plain text so it can be edited by hand. An existing encrypted file is converted the next time the game saves its settings. Plain text settings files are always loaded, even if this is false, and get encrypted again on the next save.</li>
 		<li><code>auto_start_scripts</code> — A list of scripts to automatically start.</li>
 		<li><code>alternative_loading</code> — Enables an alternative loading mode (<code>Server.FastLoad</code>) which also skips daily tribute and intro cutscenes when loading into a relay. However, this breaks some parts of The New War and possibly other missions. Does nothing in versions before U33.</li>
 		<li><code>save_all_metadata</code> — If true, implicitly creates an empty patch on every metadata read to make it available for get_effective_metadata requests. May degrade performance.</li>
@@ -172,7 +173,7 @@
 	<h2>Label Replacements</h2>
 	<p>Label Replacements are loaded by instantiating the <code>OpenWF/Label Replacements.pluto</code> script. You can modify this script but by default it loads replacements from <code>OpenWF/Label Replacements.cat.txt</code>. As implied by the extension, it uses the <a href="https://github.com/calamity-inc/Soup/blob/senpai/docs/user/cat.md" target="_blank">CaT</a> format. Note that nested nodes are ignored.</p>
 	<h2>Metadata Patches</h2>
-	<p>Metadata Patches are loaded from <code>.txt</code> files in the <code>OpenWF/Metadata Patches/</code> folder.</p>
+	<p>Metadata Patches are loaded from <code>.txt</code> files in the <code>OpenWF/Metadata Patches/</code> folder and its subfolders.</p>
 	<p>They are parsed line by line. If a line starts with <code>/</code>, a new patch for the given absolute path is started.</p>
 	<p>It is possible to have a single patch affect multiple paths by using ampersands. The start of a patch can also take up multiple lines if the ampersand is at the end of the line or the beginning of the next line.</p>
 	<p>For the remaining processing, leading and trailing spaces and tabs are ignored:</p>

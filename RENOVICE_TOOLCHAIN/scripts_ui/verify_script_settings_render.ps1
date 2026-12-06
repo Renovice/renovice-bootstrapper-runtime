@@ -136,7 +136,7 @@ $listCtorLine = ($listRender -split "`n") | Where-Object { $_ -match '^\s*c87v3 
 Require ($null -ne $listCtorLine) "List CreateList builds c87v3 as one inline constructor starting with mMovie"
 Require ($listCtorLine -and $listCtorLine.Contains('c87v0:Name__863e56e7(c87v1, 67, false)') -and $listCtorLine.Contains('mInterpolationProps = {12, 1}')) "List CreateList SETLIST append (position 1) renders inside the same constructor as every other field (no harness render patch)"
 Require (-not $listRender.Contains("`n    c87v3 = {c87v4}`n")) "List CreateList never collapses to the single-element replacement form (the R3 defect)"
-Require ($listRender.Contains('local __renovice_capture_54_1 = c55v17') -and $listRender.Contains('local __renovice_capture_54_2 = c55v19')) "List Redraw by-value captures render as per-closure snapshots (no harness render patch)"
+Require ($listRender.Contains('local __renovice_capture_54_1 = c55v19') -and $listRender.Contains('local __renovice_capture_54_2 = c55v21')) "List Redraw by-value captures render as per-closure snapshots (no harness render patch)"
 
 function Get-HarnessRender($Module) {
     $text = [IO.File]::ReadAllText((Join-Path $renderDir "stock\$($Module.Stem).u44.luau")).Replace("`r`n", "`n")
@@ -146,10 +146,10 @@ function Get-HarnessRender($Module) {
     # and stock screens draw TITLE rows without mAlignment (AllianceView
     # permission lists through _T.OpenScreen("GenericSettings")). Emulated with
     # __de_len; every rewritten site is a plain `x = #register` statement.
-    $lengthSites = [regex]::Matches($text, '(?m)^(\s*)([A-Za-z_][A-Za-z0-9_]*) = #([A-Za-z_][A-Za-z0-9_]*)$').Count
+    $lengthSites = [regex]::Matches($text, '#([A-Za-z_][A-Za-z0-9_.]*)').Count
     $allLength = [regex]::Matches($text, '#[A-Za-z_(]').Count
-    if ($lengthSites -ne $allLength) { throw "SCRIPT SETTINGS RENDER GATE FAIL: $($Module.Name) has a length operator outside the statement form ($lengthSites of $allLength)" }
-    $text = [regex]::Replace($text, '(?m)^(\s*)([A-Za-z_][A-Za-z0-9_]*) = #([A-Za-z_][A-Za-z0-9_]*)$', '$1$2 = __de_len($3)')
+    if ($lengthSites -ne $allLength) { throw "SCRIPT SETTINGS RENDER GATE FAIL: $($Module.Name) has a length operator outside the supported form ($lengthSites of $allLength)" }
+    $text = [regex]::Replace($text, '#([A-Za-z_][A-Za-z0-9_.]*)', '__de_len($1)')
     return $text
 }
 

@@ -117,7 +117,7 @@
   v50 = { ConfirmY = 0, ConfirmX = 0, CheckboxY = 0, ContainerYPos = 0, ContainerXPos = 0, ExtraXOffset = 0 }
   v51 = false
   v52 = function()
-    local c1v0, c1v1, c1v2, c1v3
+    local c1v0, c1v1, c1v2
     c1v0 = _T
     c1v1 = nil
     c1v0.gToolTip = c1v1
@@ -142,27 +142,15 @@
       end
     end
     c1v0 = v19
-    if not c1v0 then
-      c1v1 = v18
-      c1v0 = IsNull
-      c1v0 = c1v0(c1v1)
-      if not c1v0 then
-        c1v2 = _T
-        c1v3 = v18
-        c1v1 = c1v2[c1v3]
-        c1v0 = IsNull
-        c1v0 = c1v0(c1v1)
-        if not c1v0 then
-          c1v0 = true
-          v19 = c1v0
-          c1v1 = _T
-          c1v2 = v18
-          c1v0 = c1v1[c1v2]
-          c1v1 = v21
-          c1v2 = true
-          c1v0(c1v1, c1v2)
-        end
-      end
+    if ((not c1v0 and not IsNull(v18)) and not IsNull(_T[v18])) then
+      c1v0 = true
+      v19 = c1v0
+      c1v1 = _T
+      c1v2 = v18
+      c1v0 = c1v1[c1v2]
+      c1v1 = v21
+      c1v2 = true
+      c1v0(c1v1, c1v2)
     end
     do return end
   end
@@ -188,31 +176,19 @@
     c5v1, c5v2, c5v3 = c5v1(c5v2)
     for __renovice_for_4_0_0, __renovice_for_4_0_1 in c5v1, c5v2, c5v3 do
       c5v6 = __renovice_for_4_0_1.mChanged
-      if not c5v6 then
-        continue
+      if ((c5v6 and not IsNull(__renovice_for_4_0_1.mOnValidateSetting)) and IsNull(c5v0)) then
+        c5v6 = __renovice_for_4_0_1.mOnValidateSetting
+        c5v6, c5v7 = c5v6()
+        if c5v6 then
+          continue
+        end
+        c5v8 = v1
+        c5v8 = c5v8.ShowMessage
+        c5v8(c5v7)
+        c5v8 = false
+        v11 = c5v8
+        do return end
       end
-      c5v7 = __renovice_for_4_0_1.mOnValidateSetting
-      c5v6 = IsNull
-      c5v6 = c5v6(c5v7)
-      if c5v6 then
-        continue
-      end
-      c5v6 = IsNull
-      c5v6 = c5v6(c5v0)
-      if not c5v6 then
-        continue
-      end
-      c5v6 = __renovice_for_4_0_1.mOnValidateSetting
-      c5v6, c5v7 = c5v6()
-      if c5v6 then
-        continue
-      end
-      c5v8 = v1
-      c5v8 = c5v8.ShowMessage
-      c5v8(c5v7)
-      c5v8 = false
-      v11 = c5v8
-      do return end
     end
     c5v1 = FlashInterpolate
     c5v2 = mMovie
@@ -242,29 +218,17 @@
     c5v8 = 0.3
     c5v9 = 0.1
     c5v10 = function()
-      local c4v0, c4v1, c4v2, c4v3
+      local c4v0, c4v1, c4v2
       c4v0 = v19
-      if not c4v0 then
-        c4v1 = v18
-        c4v0 = IsNull
-        c4v0 = c4v0(c4v1)
-        if not c4v0 then
-          c4v2 = _T
-          c4v3 = v18
-          c4v1 = c4v2[c4v3]
-          c4v0 = IsNull
-          c4v0 = c4v0(c4v1)
-          if not c4v0 then
-            c4v0 = true
-            v19 = c4v0
-            c4v1 = _T
-            c4v2 = v18
-            c4v0 = c4v1[c4v2]
-            c4v1 = v21
-            c4v2 = c5v0
-            c4v0(c4v1, c4v2)
-          end
-        end
+      if ((not c4v0 and not IsNull(v18)) and not IsNull(_T[v18])) then
+        c4v0 = true
+        v19 = c4v0
+        c4v1 = _T
+        c4v2 = v18
+        c4v0 = c4v1[c4v2]
+        c4v1 = v21
+        c4v2 = c5v0
+        c4v0(c4v1, c4v2)
       end
       c4v0 = mMovie
       c4v0:Close()
@@ -552,7 +516,27 @@
     if __renovice_local_0 == 2 then
       __renovice_local_0 = Engine.IsMobile
       __renovice_local_0 = __renovice_local_0()
-      if not __renovice_local_0 then
+      if __renovice_local_0 then
+        __renovice_local_0 = v51
+        if __renovice_local_0 then
+          c13v3 = c13v1 / 2
+          c13v4 = v1
+          c13v4 = c13v4.Ternary
+          c13v6 = c13v0.PositionIdx
+          if c13v6 ~= 1 then
+            c13v5 = false
+          else
+            c13v5 = true
+          end
+          c13v6 = 60
+          c13v9 = c13v0.mMaxSize
+          c13v8 = -c13v9
+          c13v7 = c13v8 - 10
+          c13v4 = c13v4(c13v5, c13v6, c13v7)
+          c13v2 = c13v3 + c13v4
+          c13v0:SetPosition(c13v2)
+          do return end
+        end
         c13v3 = c13v1 / 2
         c13v4 = v1
         c13v4 = c13v4.Ternary
@@ -564,28 +548,8 @@
         end
         c13v8 = c13v0.mMaxSize
         c13v7 = -c13v8
-        c13v6 = c13v7 - 5
-        c13v7 = 5
-        c13v4 = c13v4(c13v5, c13v6, c13v7)
-        c13v2 = c13v3 + c13v4
-        c13v0:SetPosition(c13v2)
-        do return end
-      end
-      __renovice_local_0 = v51
-      if __renovice_local_0 then
-        c13v3 = c13v1 / 2
-        c13v4 = v1
-        c13v4 = c13v4.Ternary
-        c13v6 = c13v0.PositionIdx
-        if c13v6 ~= 1 then
-          c13v5 = false
-        else
-          c13v5 = true
-        end
-        c13v6 = 60
-        c13v9 = c13v0.mMaxSize
-        c13v8 = -c13v9
-        c13v7 = c13v8 - 10
+        c13v6 = c13v7 - 10
+        c13v7 = 60
         c13v4 = c13v4(c13v5, c13v6, c13v7)
         c13v2 = c13v3 + c13v4
         c13v0:SetPosition(c13v2)
@@ -602,8 +566,8 @@
       end
       c13v8 = c13v0.mMaxSize
       c13v7 = -c13v8
-      c13v6 = c13v7 - 10
-      c13v7 = 60
+      c13v6 = c13v7 - 5
+      c13v7 = 5
       c13v4 = c13v4(c13v5, c13v6, c13v7)
       c13v2 = c13v3 + c13v4
       c13v0:SetPosition(c13v2)
@@ -649,33 +613,11 @@
     c14v0 = false
     local __renovice_local_0 = Engine.IsMobile
     __renovice_local_0 = __renovice_local_0()
-    if __renovice_local_0 then
-      __renovice_local_0 = _T.UseSpecialButtons
-      if __renovice_local_0 then
-        c14v0 = true
-      end
+    if (__renovice_local_0 and _T.UseSpecialButtons) then
+      c14v0 = true
     end
-    repeat
-      __renovice_local_0 = v33
-      if not __renovice_local_0 then
-        __renovice_local_0 = v32
-        if not __renovice_local_0 then
-          __renovice_local_0 = v42
-          c14v1 = nil
-          __renovice_local_0.ConfirmBtn = c14v1
-          __renovice_local_0 = mMovie
-          c14v2 = "Container.ButtonContainer.ConfirmButton"
-          c14v3 = 13
-          c14v4 = false
-          __renovice_local_0:Name__863e56e7(c14v2, c14v3, c14v4)
-          __renovice_local_0 = mMovie
-          c14v2 = "Container.ButtonContainer.SpecialConfirmButton"
-          c14v3 = 13
-          c14v4 = false
-          __renovice_local_0:Name__863e56e7(c14v2, c14v3, c14v4)
-          break
-        end
-      end
+    __renovice_local_0 = v33
+    if (__renovice_local_0 or v32) then
       __renovice_local_0 = v42
       __renovice_local_0 = __renovice_local_0.ConfirmBtn
       if __renovice_local_0 == nil then
@@ -749,120 +691,91 @@
         c14v1 = v43
         __renovice_local_0.PositionIdx = c14v1
       end
-    until true
-    local __renovice_state_0 = -1
+    else
+      __renovice_local_0 = v42
+      c14v1 = nil
+      __renovice_local_0.ConfirmBtn = c14v1
+      __renovice_local_0 = mMovie
+      c14v2 = "Container.ButtonContainer.ConfirmButton"
+      c14v3 = 13
+      c14v4 = false
+      __renovice_local_0:Name__863e56e7(c14v2, c14v3, c14v4)
+      __renovice_local_0 = mMovie
+      c14v2 = "Container.ButtonContainer.SpecialConfirmButton"
+      c14v3 = 13
+      c14v4 = false
+      __renovice_local_0:Name__863e56e7(c14v2, c14v3, c14v4)
+    end
     c14v1 = v39
     __renovice_local_0 = IsNull
     __renovice_local_0 = __renovice_local_0(c14v1)
-    if __renovice_local_0 then
-      __renovice_state_0 = -1
-    else
-      __renovice_state_0 = 1
-    end
-    if __renovice_state_0 == 1 then
-      c14v2 = _T
-      c14v3 = v39
-      c14v1 = c14v2[c14v3]
-      __renovice_local_0 = IsNull
-      __renovice_local_0 = __renovice_local_0(c14v1)
-      if __renovice_local_0 then
-        __renovice_state_0 = -1
-      else
-        __renovice_state_0 = 2
-      end
-    end
-    if __renovice_state_0 == 2 then
+    if (not __renovice_local_0 and not IsNull(_T[v39])) then
       c14v1 = _T
       c14v2 = v39
       __renovice_local_0 = c14v1[c14v2]
       __renovice_local_0 = __renovice_local_0()
       c14v1 = v42
       c14v1 = c14v1.CustomBtn
-      if c14v1 ~= nil then
-        __renovice_state_0 = 6
-      else
-        __renovice_state_0 = 3
+      if c14v1 == nil then
+        if c14v0 then
+          c14v1 = v42
+          c14v2 = v8
+          c14v2 = c14v2.Create__e256561c
+          c14v3 = mMovie
+          c14v4 = "Container.ButtonContainer.SpecialCustomButton"
+          c14v5 = __renovice_local_0.Label
+          c14v6 = "OnCustomButtonPressed"
+          c14v8 = "<"
+          c14v9 = __renovice_local_0.CallOut
+          c14v10 = ">"
+          c14v7 = c14v8 .. c14v9 .. c14v10
+          c14v2 = c14v2(c14v3, c14v4, c14v5, c14v6, c14v7)
+          c14v1.CustomBtn = c14v2
+          c14v1 = v42
+          c14v1 = c14v1.CustomBtn
+          c14v1:SetSpecialMode()
+          c14v1 = v42
+          c14v1 = c14v1.CustomBtn
+          c14v1:Redraw()
+        else
+          c14v1 = v42
+          c14v2 = v8
+          c14v2 = c14v2.Create__e256561c
+          c14v3 = mMovie
+          c14v4 = "Container.ButtonContainer.CustomButton"
+          c14v5 = __renovice_local_0.Label
+          c14v6 = "OnCustomButtonPressed"
+          c14v8 = "<"
+          c14v9 = __renovice_local_0.CallOut
+          c14v10 = ">"
+          c14v7 = c14v8 .. c14v9 .. c14v10
+          c14v2 = c14v2(c14v3, c14v4, c14v5, c14v6, c14v7)
+          c14v1.CustomBtn = c14v2
+        end
       end
-    end
-    if __renovice_state_0 == 3 then
-      if not c14v0 then
-        __renovice_state_0 = 5
-      else
-        __renovice_state_0 = 4
-      end
-    end
-    if __renovice_state_0 == 4 then
-      c14v1 = v42
-      c14v2 = v8
-      c14v2 = c14v2.Create__e256561c
-      c14v3 = mMovie
-      c14v4 = "Container.ButtonContainer.SpecialCustomButton"
-      c14v5 = __renovice_local_0.Label
-      c14v6 = "OnCustomButtonPressed"
-      c14v8 = "<"
-      c14v9 = __renovice_local_0.CallOut
-      c14v10 = ">"
-      c14v7 = c14v8 .. c14v9 .. c14v10
-      c14v2 = c14v2(c14v3, c14v4, c14v5, c14v6, c14v7)
-      c14v1.CustomBtn = c14v2
-      c14v1 = v42
-      c14v1 = c14v1.CustomBtn
-      c14v1:SetSpecialMode()
-      c14v1 = v42
-      c14v1 = c14v1.CustomBtn
-      c14v1:Redraw()
-      __renovice_state_0 = 6
-    end
-    if __renovice_state_0 == 5 then
-      c14v1 = v42
-      c14v2 = v8
-      c14v2 = c14v2.Create__e256561c
-      c14v3 = mMovie
-      c14v4 = "Container.ButtonContainer.CustomButton"
-      c14v5 = __renovice_local_0.Label
-      c14v6 = "OnCustomButtonPressed"
-      c14v8 = "<"
-      c14v9 = __renovice_local_0.CallOut
-      c14v10 = ">"
-      c14v7 = c14v8 .. c14v9 .. c14v10
-      c14v2 = c14v2(c14v3, c14v4, c14v5, c14v6, c14v7)
-      c14v1.CustomBtn = c14v2
-      __renovice_state_0 = 6
-    end
-    if __renovice_state_0 == 6 then
       c14v2 = __renovice_local_0.ConfirmCallback
       c14v1 = IsNull
       c14v1 = c14v1(c14v2)
-      if c14v1 then
-        __renovice_state_0 = 8
+      if not c14v1 then
+        c14v1 = v41
+        c14v2 = __renovice_local_0.ConfirmLabel
+        c14v1.ConfirmLabel = c14v2
+        c14v1 = __renovice_local_0.ConfirmCallback
+        v40 = c14v1
+        c14v1 = v42
+        c14v1 = c14v1.CustomBtn
+        c14v2 = true
+        c14v1.Confirm = c14v2
       else
-        __renovice_state_0 = 7
+        c14v1 = v42
+        c14v1 = c14v1.CustomBtn
+        c14v2 = nil
+        c14v1.Confirm = c14v2
+        c14v1 = v42
+        c14v1 = c14v1.CustomBtn
+        c14v2 = __renovice_local_0.CallBack
+        c14v1.CallBack = c14v2
       end
-    end
-    if __renovice_state_0 == 7 then
-      c14v1 = v41
-      c14v2 = __renovice_local_0.ConfirmLabel
-      c14v1.ConfirmLabel = c14v2
-      c14v1 = __renovice_local_0.ConfirmCallback
-      v40 = c14v1
-      c14v1 = v42
-      c14v1 = c14v1.CustomBtn
-      c14v2 = true
-      c14v1.Confirm = c14v2
-      __renovice_state_0 = 9
-    end
-    if __renovice_state_0 == 8 then
-      c14v1 = v42
-      c14v1 = c14v1.CustomBtn
-      c14v2 = nil
-      c14v1.Confirm = c14v2
-      c14v1 = v42
-      c14v1 = c14v1.CustomBtn
-      c14v2 = __renovice_local_0.CallBack
-      c14v1.CallBack = c14v2
-      __renovice_state_0 = 9
-    end
-    if __renovice_state_0 == 9 then
       c14v1 = v41
       c14v2 = __renovice_local_0.Label
       c14v1.Label = c14v2
@@ -873,39 +786,30 @@
       c14v1 = c14v1.CustomBtn
       c14v2 = v43
       c14v1.PositionIdx = c14v2
-      if not c14v0 then
-        __renovice_state_0 = 11
+      if c14v0 then
+        c14v1 = mMovie
+        c14v3 = "Container.ButtonContainer.CustomButton"
+        c14v4 = 13
+        c14v5 = false
+        c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
+        c14v1 = mMovie
+        c14v3 = "Container.ButtonContainer.SpecialCustomButton"
+        c14v4 = 13
+        c14v5 = true
+        c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
       else
-        __renovice_state_0 = 10
+        c14v1 = mMovie
+        c14v3 = "Container.ButtonContainer.CustomButton"
+        c14v4 = 13
+        c14v5 = true
+        c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
+        c14v1 = mMovie
+        c14v3 = "Container.ButtonContainer.SpecialCustomButton"
+        c14v4 = 13
+        c14v5 = false
+        c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
       end
-    end
-    if __renovice_state_0 == 10 then
-      c14v1 = mMovie
-      c14v3 = "Container.ButtonContainer.CustomButton"
-      c14v4 = 13
-      c14v5 = false
-      c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
-      c14v1 = mMovie
-      c14v3 = "Container.ButtonContainer.SpecialCustomButton"
-      c14v4 = 13
-      c14v5 = true
-      c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
-      __renovice_state_0 = 12
-    end
-    if __renovice_state_0 == 11 then
-      c14v1 = mMovie
-      c14v3 = "Container.ButtonContainer.CustomButton"
-      c14v4 = 13
-      c14v5 = true
-      c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
-      c14v1 = mMovie
-      c14v3 = "Container.ButtonContainer.SpecialCustomButton"
-      c14v4 = 13
-      c14v5 = false
-      c14v1:Name__863e56e7(c14v3, c14v4, c14v5)
-      __renovice_state_0 = 12
-    end
-    if __renovice_state_0 ~= 12 then
+    else
       __renovice_local_0 = v42
       c14v1 = nil
       __renovice_local_0.CustomBtn = c14v1
@@ -1041,7 +945,7 @@
     do return end
   end
   v60 = function(c15v0)
-    local c15v1, c15v2, c15v3, c15v4
+    local c15v1, c15v2, c15v3
     c15v1 = v1
     c15v1 = c15v1.Ternary
     c15v2 = IsNull
@@ -1064,31 +968,24 @@
     c15v2 = v20
     c15v1 = IsNull
     c15v1 = c15v1(c15v2)
-    if not c15v1 then
-      c15v3 = _T
-      c15v4 = v20
-      c15v2 = c15v3[c15v4]
-      c15v1 = IsNull
-      c15v1 = c15v1(c15v2)
-      if not c15v1 then
-        c15v1 = c15v0.mType
-        c15v2 = v0
-        c15v2 = c15v2.INPUTCOUNT
-        if c15v1 == c15v2 then
-          c15v2 = _T
-          c15v3 = v20
-          c15v1 = c15v2[c15v3]
-          c15v2 = c15v0.mCount
-          c15v3 = c15v0.mSetting
-          c15v1(c15v2, c15v3)
-        else
-          c15v2 = _T
-          c15v3 = v20
-          c15v1 = c15v2[c15v3]
-          c15v2 = c15v0.mValue
-          c15v3 = c15v0.mSetting
-          c15v1(c15v2, c15v3)
-        end
+    if (not c15v1 and not IsNull(_T[v20])) then
+      c15v1 = c15v0.mType
+      c15v2 = v0
+      c15v2 = c15v2.INPUTCOUNT
+      if c15v1 == c15v2 then
+        c15v2 = _T
+        c15v3 = v20
+        c15v1 = c15v2[c15v3]
+        c15v2 = c15v0.mCount
+        c15v3 = c15v0.mSetting
+        c15v1(c15v2, c15v3)
+      else
+        c15v2 = _T
+        c15v3 = v20
+        c15v1 = c15v2[c15v3]
+        c15v2 = c15v0.mValue
+        c15v3 = c15v0.mSetting
+        c15v1(c15v2, c15v3)
       end
     end
     c15v1 = v59
@@ -1156,51 +1053,29 @@
         c19v2 = c17v1
       end
       c17v2 = c17v0.mTextWidth
-      if c17v2 ~= nil then
+      if (c17v2 ~= nil and c17v0.mTextWidth > c19v3) then
         c17v2 = c17v0.mTextWidth
-        c17v3 = c19v3
-        if c17v3 < c17v2 then
-          c17v2 = c17v0.mTextWidth
-          c19v3 = c17v2
-        end
+        c19v3 = c17v2
       end
       c17v2 = c17v0.mType
       c17v3 = v0
       c17v3 = c17v3.IMAGE
-      if c17v2 == c17v3 then
-        c17v2 = mMovie
-        c17v4 = c17v0.mClipName
-        c17v5 = "Image"
-        c17v6 = 14
-        c17v2 = c17v2:Name__fd1f2935(c17v4, c17v5, c17v6)
-        c17v3 = 0
-        if c17v3 < c17v2 then
-          c17v4 = c19v4
-          c17v3 = table.insert
-          c17v3(c17v4, c17v0)
-        end
+      if (c17v2 == c17v3 and mMovie:Name__fd1f2935(c17v0.mClipName, "Image", 14) > 0) then
+        c17v4 = c19v4
+        c17v3 = table.insert
+        c17v3(c17v4, c17v0)
       end
       c17v2 = c17v0.mType
       c17v3 = v0
       c17v3 = c17v3.TITLE
-      if c17v2 == c17v3 then
-        c17v3 = c17v0.mClipName
-        c17v2 = #c17v3
-        c17v3 = 0
-        if c17v3 < c17v2 then
-          c17v3 = c17v0.mAlignment
-          c17v2 = #c17v3
-          c17v3 = 0
-          if c17v3 < c17v2 then
-            c17v2 = mMovie
-            c17v5 = c17v0.mClipName
-            c17v6 = ".Label"
-            c17v4 = c17v5 .. c17v6
-            c17v5 = 45
-            c17v6 = c17v0.mAlignment
-            c17v2:SetStringVariable(c17v4, c17v5, c17v6)
-          end
-        end
+      if ((c17v2 == c17v3 and (#c17v0.mClipName) > 0) and (#c17v0.mAlignment) > 0) then
+        c17v2 = mMovie
+        c17v5 = c17v0.mClipName
+        c17v6 = ".Label"
+        c17v4 = c17v5 .. c17v6
+        c17v5 = 45
+        c17v6 = c17v0.mAlignment
+        c17v2:SetStringVariable(c17v4, c17v5, c17v6)
       end
       do return end
     end
@@ -1232,26 +1107,10 @@
       local __renovice_capture_18_7 = c19v8
       c19v11 = function(c18v0)
         local c18v1, c18v2, c18v3, c18v4, c18v5, c18v6
-        local __renovice_state_0 = 0
         c18v1 = c18v0.mType
         c18v2 = v0
         c18v2 = c18v2.TITLE
-        if c18v1 == c18v2 then
-          __renovice_state_0 = 2
-        else
-          __renovice_state_0 = 1
-        end
-        if __renovice_state_0 == 1 then
-          c18v1 = c18v0.mType
-          c18v2 = v0
-          c18v2 = c18v2.CHECKBOX
-          if c18v1 ~= c18v2 then
-            __renovice_state_0 = 4
-          else
-            __renovice_state_0 = 2
-          end
-        end
-        if __renovice_state_0 == 2 then
+        if (c18v1 == c18v2 or c18v0.mType == v0.CHECKBOX) then
           c18v1 = mMovie
           c18v3 = c18v0.mClipName
           c18v4 = 0
@@ -1260,33 +1119,24 @@
           c18v1 = c18v0.mType
           c18v2 = v0
           c18v2 = c18v2.CHECKBOX
-          if c18v1 ~= c18v2 then
-            __renovice_state_0 = 4
-          else
-            __renovice_state_0 = 3
+          if c18v1 == c18v2 then
+            c18v1 = mMovie
+            c18v3 = c18v0.mClipName
+            c18v4 = "Btn"
+            c18v5 = 14
+            c18v6 = c19v3
+            c18v1:Name__82f6549c(c18v3, c18v4, c18v5, c18v6)
+            c18v1 = mMovie
+            c18v3 = c18v0.mClipName
+            c18v4 = "Bg"
+            c18v5 = 14
+            c18v6 = c19v3
+            c18v1:Name__82f6549c(c18v3, c18v4, c18v5, c18v6)
+            c18v1 = c18v0.Checkbox
+            c18v4 = c19v3
+            c18v3 = c18v4 - 70
+            c18v1:SetPosition(c18v3)
           end
-        end
-        if __renovice_state_0 == 3 then
-          c18v1 = mMovie
-          c18v3 = c18v0.mClipName
-          c18v4 = "Btn"
-          c18v5 = 14
-          c18v6 = c19v3
-          c18v1:Name__82f6549c(c18v3, c18v4, c18v5, c18v6)
-          c18v1 = mMovie
-          c18v3 = c18v0.mClipName
-          c18v4 = "Bg"
-          c18v5 = 14
-          c18v6 = c19v3
-          c18v1:Name__82f6549c(c18v3, c18v4, c18v5, c18v6)
-          c18v1 = c18v0.Checkbox
-          c18v4 = c19v3
-          c18v3 = c18v4 - 70
-          c18v1:SetPosition(c18v3)
-          __renovice_state_0 = 4
-        end
-        if __renovice_state_0 == 4 then
-          do return end
         end
         do return end
       end
@@ -1560,104 +1410,93 @@
     c20v2 = v35
     c20v1 = IsNull
     c20v1 = c20v1(c20v2)
-    if not c20v1 then
-      c20v2 = v12
-      c20v1 = IsNull
-      c20v1 = c20v1(c20v2)
-      if not c20v1 then
-        c20v1 = v35
-        c20v1 = c20v1.mLabel
-        c20v2 = ToSearchable
-        c20v2 = c20v2(c20v1)
-        c20v4 = "[%(%)%.%%%+%-%*%?%[%]%^%$]"
-        c20v5 = "%%%0"
-        c20v2 = c20v2:gsub(c20v4, c20v5)
-        c20v5 = c20v2
-        c20v3 = c20v0:find(c20v5)
-        if c20v3 then
+    if (c20v1 or IsNull(v12)) then
+      do return end
+    end
+    c20v1 = v35
+    c20v1 = c20v1.mLabel
+    c20v2 = ToSearchable
+    c20v2 = c20v2(c20v1)
+    c20v4 = "[%(%)%.%%%+%-%*%?%[%]%^%$]"
+    c20v5 = "%%%0"
+    c20v2 = c20v2:gsub(c20v4, c20v5)
+    c20v5 = c20v2
+    c20v3 = c20v0:find(c20v5)
+    if c20v3 then
+      c20v3 = false
+      if c20v0 ~= "" then
+        if c20v2 == "" then
           c20v3 = false
-          if c20v0 ~= "" then
-            if c20v2 == "" then
-              c20v3 = false
-            else
-              c20v3 = true
-            end
-          end
-        end
-        if c20v3 then
-          c20v4 = 1
-          while true do
-            c20v6 = v12
-            c20v6 = c20v6.mElements
-            c20v5 = #c20v6
-            if not (c20v4 <= c20v5) then break end
-            c20v6 = v12
-            c20v6 = c20v6.mElements
-            c20v5 = c20v6[c20v4]
-            c20v6 = c20v5.mSearchTerm
-            c20v6 = c20v6:find(c20v2)
-            if not c20v6 then
-              c20v6 = v12
-              c20v8 = c20v5.mIndex
-              c20v9 = true
-              c20v10 = true
-              c20v6:RemoveElement(c20v8, c20v9, c20v10)
-              continue
-            end
-            c20v4 = c20v4 + 1
-          end
         else
-          c20v4 = v12
-          c20v6 = true
-          c20v7 = true
-          c20v4:RemoveElements(c20v6, c20v7)
-          c20v6 = 1
-          c20v7 = v12
-          c20v7 = c20v7.mUnfilteredElements
-          c20v4 = #c20v7
-          c20v5 = 1
-          for __renovice_for_19_0_0 = c20v6, c20v4, c20v5 do
-            c20v8 = v12
-            c20v8 = c20v8.mUnfilteredElements
-            c20v7 = c20v8[__renovice_for_19_0_0]
-            if not c20v7 then
-              continue
-            end
-            c20v8 = c20v7.mSearchTerm
-            c20v8 = c20v8:find(c20v2)
-            if not c20v8 then
-              continue
-            end
-            c20v8 = v12
-            c20v10 = v1
-            c20v10 = c20v10.CopyTable
-            c20v10 = c20v10(c20v7)
-            c20v11 = true
-            c20v12 = true
-            c20v8:AddElement(c20v10, c20v11, c20v12)
-          end
+          c20v3 = true
         end
-        c20v4 = mMovie
-        c20v6 = v12
-        c20v6 = c20v6.mScrollBarClipName
-        c20v7 = 13
-        c20v4 = c20v4:Name__a0674cc3(c20v6, c20v7)
-        c20v5 = v12
-        c20v7 = nil
-        c20v8 = true
-        c20v9 = true
-        c20v5:Redraw(c20v7, c20v8, c20v9)
-        c20v5 = mMovie
-        c20v7 = v12
-        c20v7 = c20v7.mScrollBarClipName
-        c20v8 = 13
-        c20v5 = c20v5:Name__a0674cc3(c20v7, c20v8)
-        if c20v4 ~= c20v5 then
-          c20v6 = v49
-          c20v6()
-        end
-        do return end
       end
+    end
+    if c20v3 then
+      c20v4 = 1
+      while true do
+        c20v6 = v12
+        c20v6 = c20v6.mElements
+        c20v5 = #c20v6
+        if not (c20v4 <= c20v5) then break end
+        c20v6 = v12
+        c20v6 = c20v6.mElements
+        c20v5 = c20v6[c20v4]
+        c20v6 = c20v5.mSearchTerm
+        c20v6 = c20v6:find(c20v2)
+        if not c20v6 then
+          c20v6 = v12
+          c20v8 = c20v5.mIndex
+          c20v9 = true
+          c20v10 = true
+          c20v6:RemoveElement(c20v8, c20v9, c20v10)
+          continue
+        end
+        c20v4 = c20v4 + 1
+      end
+    else
+      c20v4 = v12
+      c20v6 = true
+      c20v7 = true
+      c20v4:RemoveElements(c20v6, c20v7)
+      c20v6 = 1
+      c20v7 = v12
+      c20v7 = c20v7.mUnfilteredElements
+      c20v4 = #c20v7
+      c20v5 = 1
+      for __renovice_for_19_0_0 = c20v6, c20v4, c20v5 do
+        c20v8 = v12
+        c20v8 = c20v8.mUnfilteredElements
+        c20v7 = c20v8[__renovice_for_19_0_0]
+        if (c20v7 and c20v7.mSearchTerm:find(c20v2)) then
+          c20v8 = v12
+          c20v10 = v1
+          c20v10 = c20v10.CopyTable
+          c20v10 = c20v10(c20v7)
+          c20v11 = true
+          c20v12 = true
+          c20v8:AddElement(c20v10, c20v11, c20v12)
+        end
+      end
+    end
+    c20v4 = mMovie
+    c20v6 = v12
+    c20v6 = c20v6.mScrollBarClipName
+    c20v7 = 13
+    c20v4 = c20v4:Name__a0674cc3(c20v6, c20v7)
+    c20v5 = v12
+    c20v7 = nil
+    c20v8 = true
+    c20v9 = true
+    c20v5:Redraw(c20v7, c20v8, c20v9)
+    c20v5 = mMovie
+    c20v7 = v12
+    c20v7 = c20v7.mScrollBarClipName
+    c20v8 = 13
+    c20v5 = c20v5:Name__a0674cc3(c20v7, c20v8)
+    if c20v4 ~= c20v5 then
+      c20v6 = v49
+      c20v6()
     end
     do return end
   end
@@ -1708,102 +1547,88 @@
       __renovice_local_0 = c22v0.mType
       c22v1 = v0
       c22v1 = c22v1.TITLE
-      if __renovice_local_0 ~= c22v1 then
-        __renovice_local_0 = c22v0.mType
-        c22v1 = v0
-        c22v1 = c22v1.SPACER
-        if __renovice_local_0 ~= c22v1 then
-          __renovice_local_0 = c22v0.mType
-          c22v1 = v0
-          c22v1 = c22v1.IMAGE
-          if __renovice_local_0 ~= c22v1 then
-            __renovice_local_0 = c22v0.mClipName
-            if __renovice_local_0 ~= nil then
-              __renovice_local_0 = v1
-              __renovice_local_0 = __renovice_local_0.PlaySound
-              c22v1 = _G
-              c22v1 = c22v1.UISound_Focus
-              __renovice_local_0(c22v1)
-              __renovice_local_0 = mMovie
-              c22v3 = c22v0.mClipName
-              c22v4 = ".Bg"
-              c22v2 = c22v3 .. c22v4
-              c22v3 = "RectEdgeColor"
-              c22v4 = v27
-              c22v4 = c22v4.FloatingContentHighlightProcedural
-              c22v4 = c22v4.r
-              c22v5 = v27
-              c22v5 = c22v5.FloatingContentHighlightProcedural
-              c22v5 = c22v5.g
-              c22v6 = v27
-              c22v6 = c22v6.FloatingContentHighlightProcedural
-              c22v6 = c22v6.b
-              c22v7 = 0.5
-              __renovice_local_0:Name__48ecbbab(c22v2, c22v3, c22v4, c22v5, c22v6, c22v7)
-              __renovice_local_0 = mMovie
-              c22v2 = c22v0.mClipName
-              c22v3 = "Label"
-              c22v4 = 44
-              c22v5 = v27
-              c22v5 = c22v5.FloatingContentHighlight
-              __renovice_local_0:Name__82f6549c(c22v2, c22v3, c22v4, c22v5)
-              __renovice_local_0 = c22v0.mType
-              c22v1 = v0
-              c22v1 = c22v1.INPUTCOUNT
-              if __renovice_local_0 == c22v1 then
-                __renovice_local_0 = mMovie
-                c22v2 = c22v0.mClipName
-                c22v3 = "Callouts"
-                c22v4 = 13
-                c22v5 = Engine.IsPlayingWithController
-                c22v5 = c22v5()
-                if c22v5 then
-                  c22v7 = v15
-                  c22v6 = IsNull
-                  c22v6 = c22v6(c22v7)
-                  c22v5 = not c22v6
-                  if c22v5 then
-                    c22v6 = v15
-                    c22v6 = c22v6.Id
-                    c22v7 = c22v0.Id
-                    if c22v6 ~= c22v7 then
-                      c22v5 = false
-                    else
-                      c22v5 = true
-                    end
-                  end
-                end
-                __renovice_local_0:Name__e375fc94(c22v2, c22v3, c22v4, c22v5)
-                __renovice_local_0 = Engine.IsPlayingWithController
-                __renovice_local_0 = __renovice_local_0()
-                if __renovice_local_0 then
-                  __renovice_local_0 = mMovie
-                  c22v3 = c22v0.mClipName
-                  c22v4 = ".Callouts.Right.Tf.text"
-                  c22v2 = c22v3 .. c22v4
-                  c22v3 = "<MENU_RTRIGGER2>"
-                  __renovice_local_0:SetLocalized(c22v2, c22v3)
-                  __renovice_local_0 = mMovie
-                  c22v3 = c22v0.mClipName
-                  c22v4 = ".Callouts.Left.Tf.text"
-                  c22v2 = c22v3 .. c22v4
-                  c22v3 = "<MENU_LTRIGGER2>"
-                  __renovice_local_0:SetLocalized(c22v2, c22v3)
-                  do return end
-                end
-              else
-                __renovice_local_0 = c22v0.mType
-                c22v1 = v0
-                c22v1 = c22v1.CHECKBOX
-                if __renovice_local_0 == c22v1 then
-                  __renovice_local_0 = c22v0.Checkbox
-                  c22v2 = true
-                  __renovice_local_0:TrySetFocus(c22v2)
-                end
-              end
-              do return end
+      if (((__renovice_local_0 == c22v1 or c22v0.mType == v0.SPACER) or c22v0.mType == v0.IMAGE) or c22v0.mClipName == nil) then
+        do return end
+      end
+      __renovice_local_0 = v1
+      __renovice_local_0 = __renovice_local_0.PlaySound
+      c22v1 = _G
+      c22v1 = c22v1.UISound_Focus
+      __renovice_local_0(c22v1)
+      __renovice_local_0 = mMovie
+      c22v3 = c22v0.mClipName
+      c22v4 = ".Bg"
+      c22v2 = c22v3 .. c22v4
+      c22v3 = "RectEdgeColor"
+      c22v4 = v27
+      c22v4 = c22v4.FloatingContentHighlightProcedural
+      c22v4 = c22v4.r
+      c22v5 = v27
+      c22v5 = c22v5.FloatingContentHighlightProcedural
+      c22v5 = c22v5.g
+      c22v6 = v27
+      c22v6 = c22v6.FloatingContentHighlightProcedural
+      c22v6 = c22v6.b
+      c22v7 = 0.5
+      __renovice_local_0:Name__48ecbbab(c22v2, c22v3, c22v4, c22v5, c22v6, c22v7)
+      __renovice_local_0 = mMovie
+      c22v2 = c22v0.mClipName
+      c22v3 = "Label"
+      c22v4 = 44
+      c22v5 = v27
+      c22v5 = c22v5.FloatingContentHighlight
+      __renovice_local_0:Name__82f6549c(c22v2, c22v3, c22v4, c22v5)
+      __renovice_local_0 = c22v0.mType
+      c22v1 = v0
+      c22v1 = c22v1.INPUTCOUNT
+      if __renovice_local_0 == c22v1 then
+        __renovice_local_0 = mMovie
+        c22v2 = c22v0.mClipName
+        c22v3 = "Callouts"
+        c22v4 = 13
+        c22v5 = Engine.IsPlayingWithController
+        c22v5 = c22v5()
+        if c22v5 then
+          c22v7 = v15
+          c22v6 = IsNull
+          c22v6 = c22v6(c22v7)
+          c22v5 = not c22v6
+          if c22v5 then
+            c22v6 = v15
+            c22v6 = c22v6.Id
+            c22v7 = c22v0.Id
+            if c22v6 ~= c22v7 then
+              c22v5 = false
+            else
+              c22v5 = true
             end
           end
+        end
+        __renovice_local_0:Name__e375fc94(c22v2, c22v3, c22v4, c22v5)
+        __renovice_local_0 = Engine.IsPlayingWithController
+        __renovice_local_0 = __renovice_local_0()
+        if __renovice_local_0 then
+          __renovice_local_0 = mMovie
+          c22v3 = c22v0.mClipName
+          c22v4 = ".Callouts.Right.Tf.text"
+          c22v2 = c22v3 .. c22v4
+          c22v3 = "<MENU_RTRIGGER2>"
+          __renovice_local_0:SetLocalized(c22v2, c22v3)
+          __renovice_local_0 = mMovie
+          c22v3 = c22v0.mClipName
+          c22v4 = ".Callouts.Left.Tf.text"
+          c22v2 = c22v3 .. c22v4
+          c22v3 = "<MENU_LTRIGGER2>"
+          __renovice_local_0:SetLocalized(c22v2, c22v3)
+        end
+      else
+        __renovice_local_0 = c22v0.mType
+        c22v1 = v0
+        c22v1 = c22v1.CHECKBOX
+        if __renovice_local_0 == c22v1 then
+          __renovice_local_0 = c22v0.Checkbox
+          c22v2 = true
+          __renovice_local_0:TrySetFocus(c22v2)
         end
       end
       do return end
@@ -1823,80 +1648,66 @@
       __renovice_local_0 = c23v0.mType
       c23v1 = v0
       c23v1 = c23v1.TITLE
-      if __renovice_local_0 ~= c23v1 then
+      if (((__renovice_local_0 == c23v1 or c23v0.mType == v0.SPACER) or c23v0.mType == v0.IMAGE) or c23v0.mClipName == nil) then
+        do return end
+      end
+      __renovice_local_0 = mMovie
+      c23v3 = c23v0.mClipName
+      c23v4 = ".Bg"
+      c23v2 = c23v3 .. c23v4
+      c23v3 = "RectEdgeColor"
+      c23v4 = v27
+      c23v4 = c23v4.FloatingContentProcedural
+      c23v4 = c23v4.r
+      c23v5 = v27
+      c23v5 = c23v5.FloatingContentProcedural
+      c23v5 = c23v5.g
+      c23v6 = v27
+      c23v6 = c23v6.FloatingContentProcedural
+      c23v6 = c23v6.b
+      c23v7 = 0.1
+      __renovice_local_0:Name__48ecbbab(c23v2, c23v3, c23v4, c23v5, c23v6, c23v7)
+      __renovice_local_0 = mMovie
+      c23v2 = c23v0.mClipName
+      c23v3 = "Label"
+      c23v4 = 44
+      c23v5 = v27
+      c23v5 = c23v5.FloatingContent
+      __renovice_local_0:Name__82f6549c(c23v2, c23v3, c23v4, c23v5)
+      __renovice_local_0 = c23v0.mType
+      c23v1 = v0
+      c23v1 = c23v1.INPUTCOUNT
+      if __renovice_local_0 == c23v1 then
+        __renovice_local_0 = mMovie
+        c23v2 = c23v0.mClipName
+        c23v3 = "Callouts"
+        c23v4 = 13
+        c23v5 = false
+        __renovice_local_0:Name__e375fc94(c23v2, c23v3, c23v4, c23v5)
+        __renovice_local_0 = Engine.IsPlayingWithController
+        __renovice_local_0 = __renovice_local_0()
+        if __renovice_local_0 then
+          __renovice_local_0 = mMovie
+          c23v3 = c23v0.mClipName
+          c23v4 = ".Callouts.Right.Tf.text"
+          c23v2 = c23v3 .. c23v4
+          c23v3 = "<MENU_RTRIGGER2>"
+          __renovice_local_0:SetLocalized(c23v2, c23v3)
+          __renovice_local_0 = mMovie
+          c23v3 = c23v0.mClipName
+          c23v4 = ".Callouts.Left.Tf.text"
+          c23v2 = c23v3 .. c23v4
+          c23v3 = "<MENU_LTRIGGER2>"
+          __renovice_local_0:SetLocalized(c23v2, c23v3)
+        end
+      else
         __renovice_local_0 = c23v0.mType
         c23v1 = v0
-        c23v1 = c23v1.SPACER
-        if __renovice_local_0 ~= c23v1 then
-          __renovice_local_0 = c23v0.mType
-          c23v1 = v0
-          c23v1 = c23v1.IMAGE
-          if __renovice_local_0 ~= c23v1 then
-            __renovice_local_0 = c23v0.mClipName
-            if __renovice_local_0 ~= nil then
-              __renovice_local_0 = mMovie
-              c23v3 = c23v0.mClipName
-              c23v4 = ".Bg"
-              c23v2 = c23v3 .. c23v4
-              c23v3 = "RectEdgeColor"
-              c23v4 = v27
-              c23v4 = c23v4.FloatingContentProcedural
-              c23v4 = c23v4.r
-              c23v5 = v27
-              c23v5 = c23v5.FloatingContentProcedural
-              c23v5 = c23v5.g
-              c23v6 = v27
-              c23v6 = c23v6.FloatingContentProcedural
-              c23v6 = c23v6.b
-              c23v7 = 0.1
-              __renovice_local_0:Name__48ecbbab(c23v2, c23v3, c23v4, c23v5, c23v6, c23v7)
-              __renovice_local_0 = mMovie
-              c23v2 = c23v0.mClipName
-              c23v3 = "Label"
-              c23v4 = 44
-              c23v5 = v27
-              c23v5 = c23v5.FloatingContent
-              __renovice_local_0:Name__82f6549c(c23v2, c23v3, c23v4, c23v5)
-              __renovice_local_0 = c23v0.mType
-              c23v1 = v0
-              c23v1 = c23v1.INPUTCOUNT
-              if __renovice_local_0 == c23v1 then
-                __renovice_local_0 = mMovie
-                c23v2 = c23v0.mClipName
-                c23v3 = "Callouts"
-                c23v4 = 13
-                c23v5 = false
-                __renovice_local_0:Name__e375fc94(c23v2, c23v3, c23v4, c23v5)
-                __renovice_local_0 = Engine.IsPlayingWithController
-                __renovice_local_0 = __renovice_local_0()
-                if __renovice_local_0 then
-                  __renovice_local_0 = mMovie
-                  c23v3 = c23v0.mClipName
-                  c23v4 = ".Callouts.Right.Tf.text"
-                  c23v2 = c23v3 .. c23v4
-                  c23v3 = "<MENU_RTRIGGER2>"
-                  __renovice_local_0:SetLocalized(c23v2, c23v3)
-                  __renovice_local_0 = mMovie
-                  c23v3 = c23v0.mClipName
-                  c23v4 = ".Callouts.Left.Tf.text"
-                  c23v2 = c23v3 .. c23v4
-                  c23v3 = "<MENU_LTRIGGER2>"
-                  __renovice_local_0:SetLocalized(c23v2, c23v3)
-                  do return end
-                end
-              else
-                __renovice_local_0 = c23v0.mType
-                c23v1 = v0
-                c23v1 = c23v1.CHECKBOX
-                if __renovice_local_0 == c23v1 then
-                  __renovice_local_0 = c23v0.Checkbox
-                  c23v2 = false
-                  __renovice_local_0:TrySetFocus(c23v2)
-                end
-              end
-              do return end
-            end
-          end
+        c23v1 = c23v1.CHECKBOX
+        if __renovice_local_0 == c23v1 then
+          __renovice_local_0 = c23v0.Checkbox
+          c23v2 = false
+          __renovice_local_0:TrySetFocus(c23v2)
         end
       end
       do return end
@@ -3069,55 +2880,26 @@
                             c47v3 = c47v0.Id
                             c47v1 = c47v2 .. c47v3
                             c47v2 = function(c40v0)
-                              local c40v1, c40v2, c40v3
-                              local __renovice_state_0 = 0
-                              local __renovice_local_0 = v15
-                              if __renovice_local_0 == nil then
-                                __renovice_state_0 = 2
-                              else
-                                __renovice_state_0 = 1
+                              local c40v1, c40v2, c40v3, c40v4
+                              c40v1 = v15
+                              if (c40v1 == nil or v15.Id ~= c47v0.Id) then
+                                c40v1 = v12
+                                c40v4 = c47v0
+                                c40v4 = c40v4.Id
+                                c40v3 = tonumber
+                                c40v3 = c40v3(c40v4)
+                                c40v1:FocusElementById(c40v3)
                               end
-                              if __renovice_state_0 == 1 then
-                                __renovice_local_0 = v15
-                                __renovice_local_0 = __renovice_local_0.Id
-                                c40v1 = c47v0
-                                c40v1 = c40v1.Id
-                                if __renovice_local_0 == c40v1 then
-                                  __renovice_state_0 = 3
-                                else
-                                  __renovice_state_0 = 2
-                                end
-                              end
-                              if __renovice_state_0 == 2 then
-                                __renovice_local_0 = v12
-                                c40v3 = c47v0
-                                c40v3 = c40v3.Id
-                                c40v2 = tonumber
-                                c40v2 = c40v2(c40v3)
-                                __renovice_local_0:FocusElementById(c40v2)
-                                __renovice_state_0 = 3
-                              end
-                              if __renovice_state_0 == 3 then
+                              c40v2 = c47v0
+                              c40v2 = c40v2.mIconGrid
+                              c40v1 = IsNull
+                              c40v1 = c40v1(c40v2)
+                              if not c40v1 then
                                 c40v1 = c47v0
                                 c40v1 = c40v1.mIconGrid
-                                __renovice_local_0 = IsNull
-                                __renovice_local_0 = __renovice_local_0(c40v1)
-                                if __renovice_local_0 then
-                                  __renovice_state_0 = 5
-                                else
-                                  __renovice_state_0 = 4
-                                end
-                              end
-                              if __renovice_state_0 == 4 then
-                                __renovice_local_0 = c47v0
-                                __renovice_local_0 = __renovice_local_0.mIconGrid
-                                c40v2 = tonumber
-                                c40v2 = c40v2(c40v0)
-                                __renovice_local_0:FocusElementById(c40v2)
-                                __renovice_state_0 = 5
-                              end
-                              if __renovice_state_0 == 5 then
-                                do return end
+                                c40v3 = tonumber
+                                c40v3 = c40v3(c40v0)
+                                c40v1:FocusElementById(c40v3)
                               end
                               do return end
                             end
@@ -3362,17 +3144,12 @@
                             c47v6 = true
                             c47v2:Redraw(c47v4, c47v5, c47v6)
                             c47v2 = c47v0.mStartIndex
-                            if c47v2 ~= nil then
-                              c47v2 = c47v0.mStartIndex
-                              c47v3 = c47v0.mIconGrid
-                              c47v3 = c47v3:GetHowManyElements()
-                              if c47v2 <= c47v3 then
-                                c47v2 = c47v0.mIconGrid
-                                c47v5 = c47v0.mStartIndex
-                                c47v4 = tonumber
-                                c47v4 = c47v4(c47v5)
-                                c47v2:SelectElement(c47v4)
-                              end
+                            if (c47v2 ~= nil and c47v0.mStartIndex <= c47v0.mIconGrid:GetHowManyElements()) then
+                              c47v2 = c47v0.mIconGrid
+                              c47v5 = c47v0.mStartIndex
+                              c47v4 = tonumber
+                              c47v4 = c47v4(c47v5)
+                              c47v2:SelectElement(c47v4)
                             end
                           end
                         else
@@ -3517,122 +3294,118 @@
                             __renovice_local_0 = c47v0.mType
                             __renovice_local_1 = v0
                             __renovice_local_1 = __renovice_local_1.CHECKMARK
-                            if __renovice_local_0 == __renovice_local_1 then
-                              __renovice_local_0 = Engine.IsMobile
-                              __renovice_local_0 = __renovice_local_0()
-                              if __renovice_local_0 then
-                                __renovice_local_0 = FlashMethod
-                                __renovice_local_1 = mMovie
-                                c47v2 = c47v0.mClipName
-                                c47v3 = ".gotoAndStop"
-                                c47v1 = c47v2 .. c47v3
-                                c47v2 = "Choice"
-                                __renovice_local_0(__renovice_local_1, c47v1, c47v2)
-                                __renovice_local_0 = mMovie
-                                c47v1 = "<CHECKMARK_OUTLINE>"
-                                c47v2 = true
-                                __renovice_local_0 = __renovice_local_0:GetLocalized(c47v1, c47v2)
-                                __renovice_local_1 = v8
-                                __renovice_local_1 = __renovice_local_1.Create__e256561c
-                                c47v1 = mMovie
-                                c47v3 = c47v0.mClipName
-                                c47v4 = ".YesBtn"
-                                c47v2 = c47v3 .. c47v4
-                                c47v5 = "ACCEPT"
-                                c47v3 = __renovice_local_0 .. c47v5
-                                c47v4 = "CheckmarkButton"
-                                c47v5 = nil
-                                c47v6 = nil
-                                c47v7 = false
-                                __renovice_local_1 = __renovice_local_1(c47v1, c47v2, c47v3, c47v4, c47v5, c47v6, c47v7)
-                                c47v0.YesBtn = __renovice_local_1
-                                __renovice_local_1 = c47v0.YesBtn
-                                c47v1 = "ACCEPT"
-                                __renovice_local_1.mBaseLabel = c47v1
-                                __renovice_local_1 = c47v0.YesBtn
-                                __renovice_local_1.Parent = c47v0
-                                __renovice_local_1 = c47v0.YesBtn
+                            if (__renovice_local_0 == __renovice_local_1 and Engine.IsMobile()) then
+                              __renovice_local_0 = FlashMethod
+                              __renovice_local_1 = mMovie
+                              c47v2 = c47v0.mClipName
+                              c47v3 = ".gotoAndStop"
+                              c47v1 = c47v2 .. c47v3
+                              c47v2 = "Choice"
+                              __renovice_local_0(__renovice_local_1, c47v1, c47v2)
+                              __renovice_local_0 = mMovie
+                              c47v1 = "<CHECKMARK_OUTLINE>"
+                              c47v2 = true
+                              __renovice_local_0 = __renovice_local_0:GetLocalized(c47v1, c47v2)
+                              __renovice_local_1 = v8
+                              __renovice_local_1 = __renovice_local_1.Create__e256561c
+                              c47v1 = mMovie
+                              c47v3 = c47v0.mClipName
+                              c47v4 = ".YesBtn"
+                              c47v2 = c47v3 .. c47v4
+                              c47v5 = "ACCEPT"
+                              c47v3 = __renovice_local_0 .. c47v5
+                              c47v4 = "CheckmarkButton"
+                              c47v5 = nil
+                              c47v6 = nil
+                              c47v7 = false
+                              __renovice_local_1 = __renovice_local_1(c47v1, c47v2, c47v3, c47v4, c47v5, c47v6, c47v7)
+                              c47v0.YesBtn = __renovice_local_1
+                              __renovice_local_1 = c47v0.YesBtn
+                              c47v1 = "ACCEPT"
+                              __renovice_local_1.mBaseLabel = c47v1
+                              __renovice_local_1 = c47v0.YesBtn
+                              __renovice_local_1.Parent = c47v0
+                              __renovice_local_1 = c47v0.YesBtn
+                              c47v1 = false
+                              __renovice_local_1.mShowUnderline2 = c47v1
+                              __renovice_local_1 = c47v0.YesBtn
+                              c47v1 = false
+                              __renovice_local_1.mShowBacker = c47v1
+                              __renovice_local_1 = nil
+                              c47v0.NoBtn = __renovice_local_1
+                              __renovice_local_1 = mMovie
+                              c47v3 = c47v0.mClipName
+                              c47v4 = ".NoBtn"
+                              c47v2 = c47v3 .. c47v4
+                              c47v3 = 13
+                              c47v4 = false
+                              __renovice_local_1:Name__863e56e7(c47v2, c47v3, c47v4)
+                              __renovice_local_1 = v1
+                              __renovice_local_1 = __renovice_local_1.Ternary
+                              c47v2 = c47v0.mWidth
+                              if c47v2 == nil then
                                 c47v1 = false
-                                __renovice_local_1.mShowUnderline2 = c47v1
-                                __renovice_local_1 = c47v0.YesBtn
-                                c47v1 = false
-                                __renovice_local_1.mShowBacker = c47v1
-                                __renovice_local_1 = nil
-                                c47v0.NoBtn = __renovice_local_1
-                                __renovice_local_1 = mMovie
-                                c47v3 = c47v0.mClipName
-                                c47v4 = ".NoBtn"
-                                c47v2 = c47v3 .. c47v4
-                                c47v3 = 13
-                                c47v4 = false
-                                __renovice_local_1:Name__863e56e7(c47v2, c47v3, c47v4)
-                                __renovice_local_1 = v1
-                                __renovice_local_1 = __renovice_local_1.Ternary
-                                c47v2 = c47v0.mWidth
-                                if c47v2 == nil then
-                                  c47v1 = false
-                                else
-                                  c47v1 = true
-                                end
-                                c47v2 = c47v0.mWidth
-                                c47v3 = 800
-                                __renovice_local_1 = __renovice_local_1(c47v1, c47v2, c47v3)
-                                c47v1 = __renovice_local_1 * 0.6
-                                c47v2 = v1
-                                c47v2 = c47v2.Ternary
-                                c47v4 = c47v0.mButtonSpacing
-                                if c47v4 == nil then
-                                  c47v3 = false
-                                else
-                                  c47v3 = true
-                                end
-                                c47v4 = c47v0.mButtonSpacing
-                                c47v5 = 0
-                                c47v2 = c47v2(c47v3, c47v4, c47v5)
-                                c47v3 = mMovie
-                                c47v5 = c47v0.mClipName
-                                c47v6 = "Label"
-                                c47v7 = 52
-                                c47v8 = c47v0.mMultiLine
-                                c47v3:Name__e375fc94(c47v5, c47v6, c47v7, c47v8)
-                                c47v3 = mMovie
-                                c47v5 = c47v0.mClipName
-                                c47v6 = "Btn"
-                                c47v7 = 14
-                                c47v3:Name__82f6549c(c47v5, c47v6, c47v7, __renovice_local_1)
-                                c47v3 = mMovie
-                                c47v5 = c47v0.mClipName
-                                c47v6 = "Bg"
-                                c47v7 = 14
-                                c47v3:Name__82f6549c(c47v5, c47v6, c47v7, __renovice_local_1)
-                                c47v3 = mMovie
-                                c47v5 = c47v0.mClipName
-                                c47v6 = "Label"
-                                c47v7 = 14
-                                c47v3:Name__82f6549c(c47v5, c47v6, c47v7, c47v1)
-                                c47v3 = c47v0.YesBtn
-                                c47v4 = "center"
-                                c47v3.mAlignment = c47v4
-                                c47v3:Redraw()
-                                c47v5 = mMovie
-                                c47v8 = c47v3.mClipName
-                                c47v9 = ".Label"
-                                c47v7 = c47v8 .. c47v9
-                                c47v8 = 40
-                                c47v5 = c47v5:GetNumberVariable(c47v7, c47v8)
-                                c47v6 = v1
-                                c47v6 = c47v6.Ternary
-                                c47v7 = Engine.IsPlayingWithController
-                                c47v7 = c47v7()
-                                c47v8 = 45
-                                c47v9 = 20
-                                c47v6 = c47v6(c47v7, c47v8, c47v9)
-                                c47v4 = c47v5 + c47v6
-                                c47v7 = c47v2 / 2
-                                c47v6 = c47v1 + c47v7
-                                c47v5 = c47v6 + c47v4
-                                c47v3:SetPosition(c47v5)
+                              else
+                                c47v1 = true
                               end
+                              c47v2 = c47v0.mWidth
+                              c47v3 = 800
+                              __renovice_local_1 = __renovice_local_1(c47v1, c47v2, c47v3)
+                              c47v1 = __renovice_local_1 * 0.6
+                              c47v2 = v1
+                              c47v2 = c47v2.Ternary
+                              c47v4 = c47v0.mButtonSpacing
+                              if c47v4 == nil then
+                                c47v3 = false
+                              else
+                                c47v3 = true
+                              end
+                              c47v4 = c47v0.mButtonSpacing
+                              c47v5 = 0
+                              c47v2 = c47v2(c47v3, c47v4, c47v5)
+                              c47v3 = mMovie
+                              c47v5 = c47v0.mClipName
+                              c47v6 = "Label"
+                              c47v7 = 52
+                              c47v8 = c47v0.mMultiLine
+                              c47v3:Name__e375fc94(c47v5, c47v6, c47v7, c47v8)
+                              c47v3 = mMovie
+                              c47v5 = c47v0.mClipName
+                              c47v6 = "Btn"
+                              c47v7 = 14
+                              c47v3:Name__82f6549c(c47v5, c47v6, c47v7, __renovice_local_1)
+                              c47v3 = mMovie
+                              c47v5 = c47v0.mClipName
+                              c47v6 = "Bg"
+                              c47v7 = 14
+                              c47v3:Name__82f6549c(c47v5, c47v6, c47v7, __renovice_local_1)
+                              c47v3 = mMovie
+                              c47v5 = c47v0.mClipName
+                              c47v6 = "Label"
+                              c47v7 = 14
+                              c47v3:Name__82f6549c(c47v5, c47v6, c47v7, c47v1)
+                              c47v3 = c47v0.YesBtn
+                              c47v4 = "center"
+                              c47v3.mAlignment = c47v4
+                              c47v3:Redraw()
+                              c47v5 = mMovie
+                              c47v8 = c47v3.mClipName
+                              c47v9 = ".Label"
+                              c47v7 = c47v8 .. c47v9
+                              c47v8 = 40
+                              c47v5 = c47v5:GetNumberVariable(c47v7, c47v8)
+                              c47v6 = v1
+                              c47v6 = c47v6.Ternary
+                              c47v7 = Engine.IsPlayingWithController
+                              c47v7 = c47v7()
+                              c47v8 = 45
+                              c47v9 = 20
+                              c47v6 = c47v6(c47v7, c47v8, c47v9)
+                              c47v4 = c47v5 + c47v6
+                              c47v7 = c47v2 / 2
+                              c47v6 = c47v1 + c47v7
+                              c47v5 = c47v6 + c47v4
+                              c47v3:SetPosition(c47v5)
                             end
                           end
                         end
@@ -3773,61 +3546,23 @@
     c55v1 = v12
     c55v2 = function(c48v0, c48v1)
       local c48v2, c48v3, c48v4, c48v5, c48v6, c48v7, c48v8, c48v9, c48v10, c48v11, c48v12, c48v13, c48v14, c48v15
-      local __renovice_state_0 = 0
       c48v2 = 0
       c48v3 = IsNull
       c48v3 = c48v3(c48v1)
-      if c48v3 then
-        __renovice_state_0 = 2
-      else
-        __renovice_state_0 = 1
-      end
-      if __renovice_state_0 == 1 then
-        c48v4 = c48v1.mClipName
-        c48v3 = IsNull
-        c48v3 = c48v3(c48v4)
-        if not c48v3 then
-          __renovice_state_0 = 3
-        else
-          __renovice_state_0 = 2
-        end
-      end
-      if __renovice_state_0 == 2 then
+      if (c48v3 or IsNull(c48v1.mClipName)) then
         do return c48v2 end
       end
-      if __renovice_state_0 == 3 then
-        c48v4 = c48v1.mHeight
-        c48v3 = IsNull
-        c48v3 = c48v3(c48v4)
-        if c48v3 then
-          __renovice_state_0 = 5
-        else
-          __renovice_state_0 = 4
-        end
-      end
-      if __renovice_state_0 == 4 then
+      c48v4 = c48v1.mHeight
+      c48v3 = IsNull
+      c48v3 = c48v3(c48v4)
+      if not c48v3 then
         c48v2 = c48v1.mHeight
         do return c48v2 end
       end
-      if __renovice_state_0 == 5 then
-        c48v3 = c48v1.mType
-        c48v4 = v0
-        c48v4 = c48v4.TITLE
-        if c48v3 ~= c48v4 then
-          __renovice_state_0 = 11
-        else
-          __renovice_state_0 = 6
-        end
-      end
-      if __renovice_state_0 == 6 then
-        c48v3 = c48v1.mMultiLine
-        if c48v3 ~= true then
-          __renovice_state_0 = 11
-        else
-          __renovice_state_0 = 7
-        end
-      end
-      if __renovice_state_0 == 7 then
+      c48v3 = c48v1.mType
+      c48v4 = v0
+      c48v4 = c48v4.TITLE
+      if (c48v3 == c48v4 and c48v1.mMultiLine == true) then
         c48v4 = mMovie
         c48v7 = c48v1.mClipName
         c48v8 = ".Label"
@@ -3838,60 +3573,28 @@
         c48v4 = v1
         c48v4 = c48v4.Ternary
         c48v6 = c48v1.mVerticalPadding
-        if c48v6 ~= nil then
-          __renovice_state_0 = 9
+        if c48v6 == nil then
+          c48v5 = false
         else
-          __renovice_state_0 = 8
+          c48v5 = true
         end
-      end
-      if __renovice_state_0 == 8 then
-        c48v5 = false
-        __renovice_state_0 = 10
-      end
-      if __renovice_state_0 == 9 then
-        c48v5 = true
-        __renovice_state_0 = 10
-      end
-      if __renovice_state_0 == 10 then
         c48v6 = c48v1.mVerticalPadding
         c48v7 = 0
         c48v4 = c48v4(c48v5, c48v6, c48v7)
         c48v2 = c48v3 + c48v4
         do return c48v2 end
       end
-      if __renovice_state_0 == 11 then
-        c48v3 = c48v1.mType
-        c48v4 = v0
-        c48v4 = c48v4.INPUTBOX
-        if c48v3 ~= c48v4 then
-          __renovice_state_0 = 14
-        else
-          __renovice_state_0 = 12
-        end
-      end
-      if __renovice_state_0 == 12 then
-        c48v3 = c48v1.mMultiLine
-        if c48v3 ~= false then
-          __renovice_state_0 = 14
-        else
-          __renovice_state_0 = 13
-        end
-      end
-      if __renovice_state_0 == 13 then
+      c48v3 = c48v1.mType
+      c48v4 = v0
+      c48v4 = c48v4.INPUTBOX
+      if (c48v3 == c48v4 and c48v1.mMultiLine == false) then
         c48v2 = 80
         do return c48v2 end
       end
-      if __renovice_state_0 == 14 then
-        c48v3 = c48v1.mType
-        c48v4 = v0
-        c48v4 = c48v4.IMAGE
-        if c48v3 ~= c48v4 then
-          __renovice_state_0 = 16
-        else
-          __renovice_state_0 = 15
-        end
-      end
-      if __renovice_state_0 == 15 then
+      c48v3 = c48v1.mType
+      c48v4 = v0
+      c48v4 = c48v4.IMAGE
+      if c48v3 == c48v4 then
         c48v3 = mMovie
         c48v6 = c48v1.mClipName
         c48v7 = ".Image"
@@ -3900,53 +3603,10 @@
         c48v2 = c48v3:GetNumberVariable(c48v5, c48v6)
         do return c48v2 end
       end
-      if __renovice_state_0 == 16 then
-        c48v3 = c48v1.mType
-        c48v4 = v0
-        c48v4 = c48v4.CHOICE
-        if c48v3 ~= c48v4 then
-          __renovice_state_0 = 18
-        else
-          __renovice_state_0 = 17
-        end
-      end
-      if __renovice_state_0 == 17 then
-        c48v3 = c48v1.mMultiLine
-        if c48v3 == true then
-          __renovice_state_0 = 21
-        else
-          __renovice_state_0 = 18
-        end
-      end
-      if __renovice_state_0 == 18 then
-        c48v3 = c48v1.mType
-        c48v4 = v0
-        c48v4 = c48v4.CHECKMARK
-        if c48v3 ~= c48v4 then
-          __renovice_state_0 = 27
-        else
-          __renovice_state_0 = 19
-        end
-      end
-      if __renovice_state_0 == 19 then
-        c48v3 = c48v1.mMultiLine
-        if c48v3 ~= true then
-          __renovice_state_0 = 27
-        else
-          __renovice_state_0 = 20
-        end
-      end
-      if __renovice_state_0 == 20 then
-        c48v3 = Engine.IsMobile
-        c48v3 = c48v3()
-        if not c48v3 then
-          __renovice_state_0 = 27
-        else
-          __renovice_state_0 = 21
-        end
-      end
-      if __renovice_state_0 == 21 then
-        local __renovice_state_1 = -1
+      c48v3 = c48v1.mType
+      c48v4 = v0
+      c48v4 = c48v4.CHOICE
+      if ((c48v3 == c48v4 and c48v1.mMultiLine == true) or ((c48v1.mType == v0.CHECKMARK and c48v1.mMultiLine == true) and Engine.IsMobile())) then
         c48v3 = mMovie
         c48v6 = c48v1.mClipName
         c48v7 = ".Label"
@@ -3996,21 +3656,12 @@
           c48v13 = 1
           c48v10:SetNumberVariable(c48v12, c48v13, c48v9)
         end
-        if __renovice_state_1 == -1 then __renovice_state_1 = 26 end
-        if __renovice_state_1 == 26 then
-          __renovice_state_0 = 26
-        end
-      end
-      if __renovice_state_0 == 26 then
         do return c48v2 end
       end
-      if __renovice_state_0 == 27 then
-        c48v3 = v47
-        c48v4 = c48v1.mType
-        c48v2 = c48v3[c48v4]
-        do return c48v2 end
-      end
-      do return end
+      c48v3 = v47
+      c48v4 = c48v1.mType
+      c48v2 = c48v3[c48v4]
+      do return c48v2 end
     end
     c55v1.CalculateHeight = c55v2
     c55v1 = v12
@@ -4397,25 +4048,20 @@
           c57v18 = 1
           c57v16 = string.sub
           c57v16 = c57v16(c57v15, c57v18, c57v8)
-          if c57v16 == __renovice_local_0 then
-            c57v18 = v26
-            c57v18 = c57v18.Real
-            c57v17 = c57v18[__renovice_for_56_0_0]
-            if c57v7 ~= c57v17 then
-              c57v4 = true
-              c57v20 = v26
-              c57v20 = c57v20.Real
-              c57v18 = c57v20[__renovice_for_56_0_0]
-              c57v19 = "|"
-              c57v5 = c57v5 .. c57v18 .. c57v19
-              c57v6 = c57v6 + 1
-              c57v17 = v26
-              c57v17 = c57v17.Real
-              c57v7 = c57v17[__renovice_for_56_0_0]
-              c57v17 = 8
-              if c57v17 <= c57v6 then break end
-              continue
-            end
+          if (c57v16 == __renovice_local_0 and c57v7 ~= v26.Real[__renovice_for_56_0_0]) then
+            c57v4 = true
+            c57v20 = v26
+            c57v20 = c57v20.Real
+            c57v18 = c57v20[__renovice_for_56_0_0]
+            c57v19 = "|"
+            c57v5 = c57v5 .. c57v18 .. c57v19
+            c57v6 = c57v6 + 1
+            c57v17 = v26
+            c57v17 = c57v17.Real
+            c57v7 = c57v17[__renovice_for_56_0_0]
+            c57v17 = 8
+            if c57v17 <= c57v6 then break end
+            continue
           end
           c57v19 = 1
           c57v20 = 1
@@ -4575,121 +4221,105 @@
   v66 = function()
     local c60v0, c60v1, c60v2, c60v3, c60v4, c60v5, c60v6
     c60v0 = v10
-    if c60v0 then
-      c60v1 = mMovie
-      c60v0 = IsNull
-      c60v0 = c60v0(c60v1)
-      if not c60v0 then
-        c60v0 = mMovie
-        c60v2 = RealDeltaTime
-        c60v0:Name__3e8ea7a1(c60v2())
-        c60v1 = v9
-        c60v0 = IsNull
-        c60v0 = c60v0(c60v1)
-        if not c60v0 then
-          c60v0 = v9
-          c60v2 = RealDeltaTime
-          c60v0:Update(c60v2())
+    if (not c60v0 or IsNull(mMovie)) then
+      do return end
+    end
+    c60v0 = mMovie
+    c60v2 = RealDeltaTime
+    c60v0:Name__3e8ea7a1(c60v2())
+    c60v1 = v9
+    c60v0 = IsNull
+    c60v0 = c60v0(c60v1)
+    if not c60v0 then
+      c60v0 = v9
+      c60v2 = RealDeltaTime
+      c60v0:Update(c60v2())
+    end
+    c60v1 = v12
+    c60v1 = c60v1.mScrollBar
+    c60v0 = IsNull
+    c60v0 = c60v0(c60v1)
+    if not c60v0 then
+      c60v0 = v12
+      c60v0 = c60v0.mScrollBar
+      c60v2 = RealDeltaTime
+      c60v0:Update(c60v2())
+    end
+    c60v1 = v28
+    c60v0 = IsNull
+    c60v0 = c60v0(c60v1)
+    if not c60v0 then
+      c60v1 = v30
+      c60v2 = RealDeltaTime
+      c60v2 = c60v2()
+      c60v0 = c60v1 - c60v2
+      v30 = c60v0
+      c60v0 = v30
+      c60v1 = 0
+      if c60v0 <= c60v1 then
+        c60v0 = v29
+        c60v2 = v52
+        c60v3 = v15
+        c60v3 = c60v3.mMaxCount
+        c60v2 = c60v2(c60v3)
+        c60v1 = c60v2 - 1
+        if c60v0 < c60v1 then
+          c60v1 = v29
+          c60v0 = c60v1 + 0.2
+          v29 = c60v0
         end
-        c60v1 = v12
-        c60v1 = c60v1.mScrollBar
-        c60v0 = IsNull
-        c60v0 = c60v0(c60v1)
-        if not c60v0 then
-          c60v0 = v12
-          c60v0 = c60v0.mScrollBar
-          c60v2 = RealDeltaTime
-          c60v0:Update(c60v2())
-        end
-        c60v1 = v28
-        c60v0 = IsNull
-        c60v0 = c60v0(c60v1)
-        if not c60v0 then
-          c60v1 = v30
-          c60v2 = RealDeltaTime
-          c60v2 = c60v2()
-          c60v0 = c60v1 - c60v2
-          v30 = c60v0
-          c60v0 = v30
-          c60v1 = 0
-          if c60v0 <= c60v1 then
-            c60v0 = v29
-            c60v2 = v52
-            c60v3 = v15
-            c60v3 = c60v3.mMaxCount
-            c60v2 = c60v2(c60v3)
-            c60v1 = c60v2 - 1
-            if c60v0 < c60v1 then
-              c60v1 = v29
-              c60v0 = c60v1 + 0.2
-              v29 = c60v0
-            end
-            c60v0 = 0.25
-            v30 = c60v0
-            c60v0 = v48
-            c60v2 = v28
-            c60v4 = 10
-            c60v6 = v29
-            c60v5 = math.floor
-            c60v5 = c60v5(c60v6)
-            c60v3 = math.pow
-            c60v3 = c60v3(c60v4, c60v5)
-            c60v1 = c60v2 * c60v3
-            c60v0(c60v1)
-          end
-        end
-        c60v0 = v12
-        c60v2 = function(c59v0)
-          local c59v1, c59v2
-          c59v2 = c59v0.mOnUpdate
-          c59v1 = IsNull
-          c59v1 = c59v1(c59v2)
-          if not c59v1 then
-            c59v1 = c59v0.mOnUpdate
-            c59v2 = c59v0.Id
-            c59v1(c59v2)
-          end
-          do return end
-        end
-        c60v0:RunForAllElements(c60v2)
-        c60v0 = v31
-        if c60v0 ~= nil then
-          c60v0 = v46
+        c60v0 = 0.25
+        v30 = c60v0
+        c60v0 = v48
+        c60v2 = v28
+        c60v4 = 10
+        c60v6 = v29
+        c60v5 = math.floor
+        c60v5 = c60v5(c60v6)
+        c60v3 = math.pow
+        c60v3 = c60v3(c60v4, c60v5)
+        c60v1 = c60v2 * c60v3
+        c60v0(c60v1)
+      end
+    end
+    c60v0 = v12
+    c60v2 = function(c59v0)
+      local c59v1, c59v2
+      c59v2 = c59v0.mOnUpdate
+      c59v1 = IsNull
+      c59v1 = c59v1(c59v2)
+      if not c59v1 then
+        c59v1 = c59v0.mOnUpdate
+        c59v2 = c59v0.Id
+        c59v1(c59v2)
+      end
+      do return end
+    end
+    c60v0:RunForAllElements(c60v2)
+    c60v0 = v31
+    if c60v0 ~= nil then
+      c60v0 = v46
+      c60v0()
+    end
+    c60v0 = gFlashMgr
+    c60v0 = c60v0:Name__9711230b()
+    if (not c60v0 and not IsNull(v23)) then
+      c60v0 = v15
+      if (c60v0 ~= nil and v15.mType == v0.INPUTBOX) then
+        c60v0 = v4
+        c60v0 = c60v0.IMEGetAndClearClicked
+        c60v0 = c60v0()
+        if c60v0 then
+          c60v0 = v65
           c60v0()
         end
-        c60v0 = gFlashMgr
-        c60v0 = c60v0:Name__9711230b()
-        if not c60v0 then
-          c60v1 = v23
-          c60v0 = IsNull
-          c60v0 = c60v0(c60v1)
-          if not c60v0 then
-            c60v0 = v15
-            if c60v0 ~= nil then
-              c60v0 = v15
-              c60v0 = c60v0.mType
-              c60v1 = v0
-              c60v1 = c60v1.INPUTBOX
-              if c60v0 == c60v1 then
-                c60v0 = v4
-                c60v0 = c60v0.IMEGetAndClearClicked
-                c60v0 = c60v0()
-                if c60v0 then
-                  c60v0 = v65
-                  c60v0()
-                end
-                c60v0 = v64
-                c60v0()
-              end
-            end
-            c60v0 = v4
-            c60v0 = c60v0.Update
-            c60v1 = v23
-            c60v0(c60v1)
-          end
-        end
-        do return end
+        c60v0 = v64
+        c60v0()
       end
+      c60v0 = v4
+      c60v0 = c60v0.Update
+      c60v1 = v23
+      c60v0(c60v1)
     end
     do return end
   end
@@ -4744,20 +4374,9 @@
           c63v8 = c63v8.mType
           c63v6 = c63v7[c63v8]
         end
-        repeat
-          if (__renovice_for_62_0_0 == 1 or c63v1 == c63v6) then
-            c63v7 = c63v2[__renovice_for_62_0_0]
-            c63v7 = c63v7.mType
-            c63v8 = v0
-            c63v8 = c63v8.INPUTBOX
-            if c63v7 ~= c63v8 then
-              c63v7 = c63v2[__renovice_for_62_0_0]
-              c63v7 = c63v7.mMultiLine
-              if c63v7 ~= true then break end
-            end
-          end
+        if (((__renovice_for_62_0_0 ~= 1 and c63v1 ~= c63v6) or c63v2[__renovice_for_62_0_0].mType == v0.INPUTBOX) or c63v2[__renovice_for_62_0_0].mMultiLine == true) then
           c63v0 = false
-        until true
+        end
         c63v1 = c63v6
         c63v7 = c63v2[__renovice_for_62_0_0]
         c63v7.Id = __renovice_for_62_0_0
@@ -4818,12 +4437,8 @@
       c63v4.mForcedVerticalSeparation = c63v5
       c63v4 = v12
       c63v6 = function(c61v0)
-        local c61v1, c61v2, c61v3
-        c61v2 = c63v3
-        c61v3 = v12
-        c61v3 = c61v3:CalculateHeight(c61v0)
-        c61v1 = c61v2 + c61v3
-        c63v3 = c61v1
+        local c61v1, c61v2
+        c63v3 = c63v3 + v12:CalculateHeight(c61v0)
         c61v1 = c63v3
         c61v2 = 560
         if c61v1 < c61v2 then
@@ -4835,32 +4450,26 @@
       end
       c63v4:RunForAllElements(c63v6)
     end
-    repeat
-      v12.UniformElementHeights = c63v0
+    v12.UniformElementHeights = c63v0
+    c63v4 = v12
+    c63v4 = c63v4.UniformElementHeights
+    if (c63v4 and c63v2 < v12:GetHowManyElements()) then
+      v12.mVisibleElements = c63v2
       c63v4 = v12
-      c63v4 = c63v4.UniformElementHeights
-      if c63v4 then
-        c63v4 = v12
-        c63v4 = c63v4:GetHowManyElements()
-        if c63v2 < c63v4 then
-          v12.mVisibleElements = c63v2
-          c63v4 = v12
-          c63v5 = 0
-          c63v4.mElementTransitionTime = c63v5
-          c63v4 = v12
-          c63v6 = "Container.ScrollBar"
-          c63v7 = -5
-          c63v4:AttachScrollBar(c63v6, c63v7)
-          c63v4 = v12
-          c63v4:EnableSmoothScroll()
-          c63v4 = mMovie
-          c63v6 = "Container.OptionListMask"
-          c63v7 = 15
-          c63v8 = 600
-          c63v4:SetNumberVariable(c63v6, c63v7, c63v8)
-          break
-        end
-      end
+      c63v5 = 0
+      c63v4.mElementTransitionTime = c63v5
+      c63v4 = v12
+      c63v6 = "Container.ScrollBar"
+      c63v7 = -5
+      c63v4:AttachScrollBar(c63v6, c63v7)
+      c63v4 = v12
+      c63v4:EnableSmoothScroll()
+      c63v4 = mMovie
+      c63v6 = "Container.OptionListMask"
+      c63v7 = 15
+      c63v8 = 600
+      c63v4:SetNumberVariable(c63v6, c63v7, c63v8)
+    else
       c63v4 = mMovie
       c63v6 = "Container.ScrollBar"
       c63v7 = 13
@@ -4871,7 +4480,7 @@
       c63v7 = 15
       c63v8 = mMovie
       c63v4:SetNumberVariable(c63v6, c63v7, c63v8:GetMovieHeight())
-    until true
+    end
     c63v4 = mMovie
     c63v6 = "Container.Message"
     c63v7 = 13
@@ -5230,18 +4839,13 @@
       c86v1 = v23
       c86v0 = IsNull
       c86v0 = c86v0(c86v1)
-      if c86v0 then
-        c86v1 = IMEOverlayMovie
-        c86v0 = IsNull
-        c86v0 = c86v0(c86v1)
-        if not c86v0 then
-          c86v0 = mMovie
-          c86v2 = IMEOverlayMovie
-          c86v0 = c86v0:PushChildMovie(c86v2)
-          v23 = c86v0
-          c86v0 = true
-          v24 = c86v0
-        end
+      if (c86v0 and not IsNull(IMEOverlayMovie)) then
+        c86v0 = mMovie
+        c86v2 = IMEOverlayMovie
+        c86v0 = c86v0:PushChildMovie(c86v2)
+        v23 = c86v0
+        c86v0 = true
+        v24 = c86v0
       end
       c86v1 = v23
       c86v0 = IsNull
@@ -5320,77 +4924,74 @@
   EnableHints = v68
   v68 = function(c87v0, c87v1, c87v2)
     local c87v3, c87v4, c87v5, c87v6, c87v7, c87v8, c87v9, c87v10, c87v11
-    if c87v2 == "1" then
-      c87v3 = v11
-      if not c87v3 then
-        c87v3 = v4
-        c87v3 = c87v3.IsVisible
-        c87v3 = c87v3()
-        if c87v3 then
-          c87v4 = v4
-          c87v4 = c87v4.mTargetMovie
-          c87v5 = mMovie
-          if c87v4 ~= c87v5 then
-            c87v3 = false
-          else
-            c87v3 = true
-          end
-        end
-        c87v4 = string.find
-        c87v6 = "_ENTER"
-        c87v4 = c87v4(c87v1, c87v6)
-        if c87v4 ~= nil then
-          c87v4 = gFlashMgr
-          c87v6 = _G
-          c87v6 = c87v6.UIMovie_ConfirmMovie
-          c87v4 = c87v4:HasMovie(c87v6)
-          if (not c87v4 and c87v3) then
-            c87v4 = v65
-            c87v4()
-          end
+    if (c87v2 == "1" and not v11) then
+      c87v3 = v4
+      c87v3 = c87v3.IsVisible
+      c87v3 = c87v3()
+      if c87v3 then
+        c87v4 = v4
+        c87v4 = c87v4.mTargetMovie
+        c87v5 = mMovie
+        if c87v4 ~= c87v5 then
+          c87v3 = false
         else
-          if c87v3 then
-            c87v4 = 0
+          c87v3 = true
+        end
+      end
+      c87v4 = string.find
+      c87v6 = "_ENTER"
+      c87v4 = c87v4(c87v1, c87v6)
+      if c87v4 ~= nil then
+        c87v4 = gFlashMgr
+        c87v6 = _G
+        c87v6 = c87v6.UIMovie_ConfirmMovie
+        c87v4 = c87v4:HasMovie(c87v6)
+        if (not c87v4 and c87v3) then
+          c87v4 = v65
+          c87v4()
+        end
+      else
+        if c87v3 then
+          c87v4 = 0
+          c87v5 = string.find
+          c87v7 = "EN_LEFT"
+          c87v5 = c87v5(c87v1, c87v7)
+          if c87v5 then
+            c87v4 = -1
+          else
             c87v5 = string.find
-            c87v7 = "EN_LEFT"
+            c87v7 = "EN_RIGHT"
             c87v5 = c87v5(c87v1, c87v7)
             if c87v5 then
-              c87v4 = -1
-            else
-              c87v5 = string.find
-              c87v7 = "EN_RIGHT"
-              c87v5 = c87v5(c87v1, c87v7)
-              if c87v5 then
-                c87v4 = 1
-              end
+              c87v4 = 1
             end
-            if c87v4 ~= 0 then
-              c87v6 = v4
-              c87v6 = c87v6.IMEGetFocusedIndex
-              c87v7 = v23
-              c87v5 = tonumber
-              c87v5 = c87v5(c87v6(c87v7))
-              c87v6 = v4
-              c87v6 = c87v6.IMESetFocusedOption
-              c87v7 = c87v5 + c87v4
-              c87v8 = v23
-              c87v6 = c87v6(c87v7, c87v8)
-              if not c87v6 then
-                c87v7 = mMovie
-                c87v9 = v15
-                c87v9 = c87v9.InputField
-                c87v9 = c87v9.mLabelClipName
-                c87v10 = 84
-                c87v7 = c87v7:GetNumberVariable(c87v9, c87v10)
-                c87v6 = c87v7 or 0
-                c87v7 = mMovie
-                c87v9 = v15
-                c87v9 = c87v9.InputField
-                c87v9 = c87v9.mLabelClipName
-                c87v10 = 84
-                c87v11 = c87v6 + c87v4
-                c87v7:SetNumberVariable(c87v9, c87v10, c87v11)
-              end
+          end
+          if c87v4 ~= 0 then
+            c87v6 = v4
+            c87v6 = c87v6.IMEGetFocusedIndex
+            c87v7 = v23
+            c87v5 = tonumber
+            c87v5 = c87v5(c87v6(c87v7))
+            c87v6 = v4
+            c87v6 = c87v6.IMESetFocusedOption
+            c87v7 = c87v5 + c87v4
+            c87v8 = v23
+            c87v6 = c87v6(c87v7, c87v8)
+            if not c87v6 then
+              c87v7 = mMovie
+              c87v9 = v15
+              c87v9 = c87v9.InputField
+              c87v9 = c87v9.mLabelClipName
+              c87v10 = 84
+              c87v7 = c87v7:GetNumberVariable(c87v9, c87v10)
+              c87v6 = c87v7 or 0
+              c87v7 = mMovie
+              c87v9 = v15
+              c87v9 = c87v9.InputField
+              c87v9 = c87v9.mLabelClipName
+              c87v10 = 84
+              c87v11 = c87v6 + c87v4
+              c87v7:SetNumberVariable(c87v9, c87v10, c87v11)
             end
           end
         end
@@ -5425,16 +5026,11 @@
   end
   FinishSelection = v68
   v68 = function()
-    local c91v0, c91v1
+    local c91v0
     c91v0 = v11
-    if not c91v0 then
-      c91v1 = v12
-      c91v0 = IsNull
-      c91v0 = c91v0(c91v1)
-      if not c91v0 then
-        c91v0 = v12
-        c91v0:SelectCurrentElement()
-      end
+    if (not c91v0 and not IsNull(v12)) then
+      c91v0 = v12
+      c91v0:SelectCurrentElement()
     end
     do return end
   end
@@ -5476,14 +5072,11 @@
       c95v1 = c95v1:GetElementById(c95v0)
       c95v2 = IsNull
       c95v2 = c95v2(c95v1)
-      if not c95v2 then
-        c95v2 = c95v1.mAlwaysUnfocus
-        if c95v2 then
-          c95v2 = v12
-          c95v3 = tonumber
-          c95v3 = c95v3(c95v0)
-          c95v2:UnfocusElementById(c95v3)
-        end
+      if (not c95v2 and c95v1.mAlwaysUnfocus) then
+        c95v2 = v12
+        c95v3 = tonumber
+        c95v3 = c95v3(c95v0)
+        c95v2:UnfocusElementById(c95v3)
       end
     end
     do return end
@@ -5492,43 +5085,32 @@
   v68 = function(c96v0)
     local c96v1, c96v2, c96v3, c96v4
     c96v1 = v11
-    if not c96v1 then
-      c96v2 = v12
-      c96v1 = IsNull
-      c96v1 = c96v1(c96v2)
-      if not c96v1 then
-        c96v1 = v12
-        c96v3 = tonumber
-        c96v3 = c96v3(c96v0)
-        c96v4 = true
-        c96v1:SelectElementById(c96v3, c96v4)
-        c96v1 = v1
-        c96v1 = c96v1.PlaySound
-        c96v2 = _G
-        c96v2 = c96v2.UISound_Select
-        c96v1(c96v2)
-      end
+    if (not c96v1 and not IsNull(v12)) then
+      c96v1 = v12
+      c96v3 = tonumber
+      c96v3 = c96v3(c96v0)
+      c96v4 = true
+      c96v1:SelectElementById(c96v3, c96v4)
+      c96v1 = v1
+      c96v1 = c96v1.PlaySound
+      c96v2 = _G
+      c96v2 = c96v2.UISound_Select
+      c96v1(c96v2)
     end
     do return end
   end
   MenuEntryPressed = v68
   v68 = function(c97v0, c97v1)
-    local c97v2, c97v3, c97v4, c97v5
+    local c97v2, c97v3, c97v4
     c97v2 = v11
-    if not c97v2 then
-      c97v3 = v12
-      c97v3 = c97v3.mScrollBar
-      c97v2 = IsNull
-      c97v2 = c97v2(c97v3)
-      if not c97v2 then
-        c97v2 = v12
-        c97v2 = c97v2.mScrollBar
-        c97v4 = tonumber
-        c97v4 = c97v4(c97v1)
-        c97v5 = _G
-        c97v5 = c97v5.UISound_Scroll
-        c97v2:ScrollByStep(c97v4, c97v5)
-      end
+    if (not c97v2 and not IsNull(v12.mScrollBar)) then
+      c97v2 = v12
+      c97v2 = c97v2.mScrollBar
+      c97v3 = tonumber
+      c97v3 = c97v3(c97v1)
+      c97v4 = _G
+      c97v4 = c97v4.UISound_Scroll
+      c97v2:ScrollByStep(c97v3, c97v4)
     end
     do return end
   end
@@ -5644,54 +5226,32 @@
   v68 = function(c100v0)
     local c100v1, c100v2
     c100v1 = v11
-    if not c100v1 then
-      c100v2 = v15
-      c100v1 = IsNull
-      c100v1 = c100v1(c100v2)
-      if not c100v1 then
-        c100v1 = v15
-        c100v1 = c100v1.mType
-        c100v2 = v0
-        c100v2 = c100v2.INPUTCOUNT
-        if c100v1 == c100v2 then
-          c100v1 = v48
-          c100v2 = 1
-          c100v1(c100v2)
-          c100v1 = 1
-          v28 = c100v1
-          c100v1 = 0
-          v29 = c100v1
-          c100v1 = 0.6
-          v30 = c100v1
-        end
-      end
+    if ((not c100v1 and not IsNull(v15)) and v15.mType == v0.INPUTCOUNT) then
+      c100v1 = v48
+      c100v2 = 1
+      c100v1(c100v2)
+      c100v1 = 1
+      v28 = c100v1
+      c100v1 = 0
+      v29 = c100v1
+      c100v1 = 0.6
+      v30 = c100v1
     end
     do return end
   end
   v69 = function(c101v0)
     local c101v1, c101v2
     c101v1 = v11
-    if not c101v1 then
-      c101v2 = v15
-      c101v1 = IsNull
-      c101v1 = c101v1(c101v2)
-      if not c101v1 then
-        c101v1 = v15
-        c101v1 = c101v1.mType
-        c101v2 = v0
-        c101v2 = c101v2.INPUTCOUNT
-        if c101v1 == c101v2 then
-          c101v1 = v48
-          c101v2 = -1
-          c101v1(c101v2)
-          c101v1 = -1
-          v28 = c101v1
-          c101v1 = 0
-          v29 = c101v1
-          c101v1 = 0.6
-          v30 = c101v1
-        end
-      end
+    if ((not c101v1 and not IsNull(v15)) and v15.mType == v0.INPUTCOUNT) then
+      c101v1 = v48
+      c101v2 = -1
+      c101v1(c101v2)
+      c101v1 = -1
+      v28 = c101v1
+      c101v1 = 0
+      v29 = c101v1
+      c101v1 = 0.6
+      v30 = c101v1
     end
     do return end
   end
@@ -5735,22 +5295,11 @@
   v71 = function()
     local c106v0, c106v1
     c106v0 = v11
-    if not c106v0 then
+    if ((not c106v0 and not IsNull(v15)) and v15.mType == v0.INPUTCOUNT) then
+      c106v0 = v68
       c106v1 = v15
-      c106v0 = IsNull
-      c106v0 = c106v0(c106v1)
-      if not c106v0 then
-        c106v0 = v15
-        c106v0 = c106v0.mType
-        c106v1 = v0
-        c106v1 = c106v1.INPUTCOUNT
-        if c106v0 == c106v1 then
-          c106v0 = v68
-          c106v1 = v15
-          c106v1 = c106v1.Id
-          c106v0(c106v1)
-        end
-      end
+      c106v1 = c106v1.Id
+      c106v0(c106v1)
     end
     c106v0 = true
     do return c106v0 end
@@ -5759,22 +5308,11 @@
   v71 = function()
     local c107v0, c107v1
     c107v0 = v11
-    if not c107v0 then
+    if ((not c107v0 and not IsNull(v15)) and v15.mType == v0.INPUTCOUNT) then
+      c107v0 = v69
       c107v1 = v15
-      c107v0 = IsNull
-      c107v0 = c107v0(c107v1)
-      if not c107v0 then
-        c107v0 = v15
-        c107v0 = c107v0.mType
-        c107v1 = v0
-        c107v1 = c107v1.INPUTCOUNT
-        if c107v0 == c107v1 then
-          c107v0 = v69
-          c107v1 = v15
-          c107v1 = c107v1.Id
-          c107v0(c107v1)
-        end
-      end
+      c107v1 = c107v1.Id
+      c107v0(c107v1)
     end
     c107v0 = true
     do return c107v0 end
@@ -5806,7 +5344,7 @@
   end
   onKeyUp_HIDE_PAUSE_MENU = v71
   v71 = function()
-    local c111v0, c111v1, c111v2, c111v3, c111v4, c111v5, c111v6, c111v7
+    local c111v0, c111v1, c111v2, c111v3, c111v4, c111v5, c111v6
     c111v0 = v12
     c111v0 = c111v0.mSelectedElementIndex
     if c111v0 == nil then
@@ -5819,21 +5357,9 @@
         c111v5 = v12
         c111v5 = c111v5.mElements
         c111v4 = c111v5[__renovice_for_110_0_0]
-        if not c111v4 then
-          continue
+        if ((c111v4 and c111v4.mType == v0.INPUTBOX) and c111v4.InputField.mSelected) then
+          c111v0 = c111v4.mIndex
         end
-        c111v5 = c111v4.mType
-        c111v6 = v0
-        c111v6 = c111v6.INPUTBOX
-        if c111v5 ~= c111v6 then
-          continue
-        end
-        c111v5 = c111v4.InputField
-        c111v5 = c111v5.mSelected
-        if not c111v5 then
-          continue
-        end
-        c111v0 = c111v4.mIndex
       end
     end
     c111v1 = c111v0
@@ -5849,16 +5375,9 @@
       c111v6 = v12
       c111v6 = c111v6.mElements
       c111v5 = c111v6[__renovice_for_110_1_0]
-      if not c111v5 then
-        continue
+      if (c111v5 and c111v5.mType == v0.INPUTBOX) then
+        c111v1 = __renovice_for_110_1_0
       end
-      c111v6 = c111v5.mType
-      c111v7 = v0
-      c111v7 = c111v7.INPUTBOX
-      if c111v6 ~= c111v7 then
-        continue
-      end
-      c111v1 = __renovice_for_110_1_0
     end
     if c111v1 == c111v0 then
       c111v4 = 1
@@ -5868,16 +5387,9 @@
         c111v6 = v12
         c111v6 = c111v6.mElements
         c111v5 = c111v6[__renovice_for_110_2_0]
-        if not c111v5 then
-          continue
+        if (c111v5 and c111v5.mType == v0.INPUTBOX) then
+          c111v1 = __renovice_for_110_2_0
         end
-        c111v6 = c111v5.mType
-        c111v7 = v0
-        c111v7 = c111v7.INPUTBOX
-        if c111v6 ~= c111v7 then
-          continue
-        end
-        c111v1 = __renovice_for_110_2_0
       end
     end
     if c111v1 ~= c111v0 then
@@ -6125,15 +5637,9 @@
   SupportsThemes = v71
   v71 = function()
     local c121v0, c121v1
-    local __renovice_state_0 = 0
     c121v0 = Engine.IsMobile
     c121v0 = c121v0()
-    if not c121v0 then
-      __renovice_state_0 = 6
-    else
-      __renovice_state_0 = 1
-    end
-    if __renovice_state_0 == 1 then
+    if c121v0 then
       c121v0 = v50
       c121v1 = -4
       c121v0.ConfirmY = c121v1
@@ -6146,47 +5652,24 @@
       c121v1 = _T.SettingsAmount
       c121v0 = IsNull
       c121v0 = c121v0(c121v1)
-      if c121v0 then
-        __renovice_state_0 = 4
+      if (not c121v0 and _T.SettingsAmount > 2) then
+        c121v0 = v50
+        c121v1 = -150
+        c121v0.ContainerYPos = c121v1
+        c121v0 = v50
+        c121v1 = -85
+        c121v0.ContainerXPos = c121v1
       else
-        __renovice_state_0 = 2
+        c121v0 = v50
+        c121v1 = -80
+        c121v0.ContainerYPos = c121v1
+        c121v0 = v50
+        c121v1 = -85
+        c121v0.ContainerXPos = c121v1
       end
-    end
-    if __renovice_state_0 == 2 then
-      c121v0 = _T.SettingsAmount
-      c121v1 = 2
-      if not (c121v1 < c121v0) then
-        __renovice_state_0 = 4
-      else
-        __renovice_state_0 = 3
-      end
-    end
-    if __renovice_state_0 == 3 then
-      c121v0 = v50
-      c121v1 = -150
-      c121v0.ContainerYPos = c121v1
-      c121v0 = v50
-      c121v1 = -85
-      c121v0.ContainerXPos = c121v1
-      __renovice_state_0 = 5
-    end
-    if __renovice_state_0 == 4 then
-      c121v0 = v50
-      c121v1 = -80
-      c121v0.ContainerYPos = c121v1
-      c121v0 = v50
-      c121v1 = -85
-      c121v0.ContainerXPos = c121v1
-      __renovice_state_0 = 5
-    end
-    if __renovice_state_0 == 5 then
       c121v0 = v50
       c121v1 = -3
       c121v0.ExtraXOffset = c121v1
-      __renovice_state_0 = 6
-    end
-    if __renovice_state_0 == 6 then
-      do return end
     end
     do return end
   end
@@ -6219,15 +5702,9 @@
   SetIOSMarketingSignUpLayout = v71
   v71 = function()
     local c123v0, c123v1, c123v2, c123v3, c123v4, c123v5, c123v6, c123v7
-    local __renovice_state_0 = 0
     c123v0 = Engine.IsMobile
     c123v0 = c123v0()
-    if not c123v0 then
-      __renovice_state_0 = 6
-    else
-      __renovice_state_0 = 1
-    end
-    if __renovice_state_0 == 1 then
+    if c123v0 then
       c123v0 = FlashMethod
       c123v1 = mMovie
       c123v2 = "Container.SearchBox.duplicateMovieClip"
@@ -6292,47 +5769,28 @@
       c123v3 = _T.SettingsAmount
       c123v2 = IsNull
       c123v2 = c123v2(c123v3)
-      if c123v2 then
-        __renovice_state_0 = 4
+      if (not c123v2 and _T.SettingsAmount > 2) then
+        c123v2 = mMovie
+        c123v4 = "Container.CounterElement"
+        c123v5 = 0
+        c123v6 = c123v0 + 240
+        c123v2:SetNumberVariable(c123v4, c123v5, c123v6)
+        c123v2 = mMovie
+        c123v4 = "Container.CounterElement"
+        c123v5 = 1
+        c123v6 = c123v1 + 250
+        c123v2:SetNumberVariable(c123v4, c123v5, c123v6)
       else
-        __renovice_state_0 = 2
+        c123v2 = mMovie
+        c123v4 = "Container.CounterElement"
+        c123v5 = 0
+        c123v6 = c123v0 + 240
+        c123v2:SetNumberVariable(c123v4, c123v5, c123v6)
+        c123v2 = mMovie
+        c123v4 = "Container.CounterElement"
+        c123v5 = 1
+        c123v2:SetNumberVariable(c123v4, c123v5, c123v1)
       end
-    end
-    if __renovice_state_0 == 2 then
-      c123v2 = _T.SettingsAmount
-      c123v3 = 2
-      if not (c123v3 < c123v2) then
-        __renovice_state_0 = 4
-      else
-        __renovice_state_0 = 3
-      end
-    end
-    if __renovice_state_0 == 3 then
-      c123v2 = mMovie
-      c123v4 = "Container.CounterElement"
-      c123v5 = 0
-      c123v6 = c123v0 + 240
-      c123v2:SetNumberVariable(c123v4, c123v5, c123v6)
-      c123v2 = mMovie
-      c123v4 = "Container.CounterElement"
-      c123v5 = 1
-      c123v6 = c123v1 + 250
-      c123v2:SetNumberVariable(c123v4, c123v5, c123v6)
-      __renovice_state_0 = 5
-    end
-    if __renovice_state_0 == 4 then
-      c123v2 = mMovie
-      c123v4 = "Container.CounterElement"
-      c123v5 = 0
-      c123v6 = c123v0 + 240
-      c123v2:SetNumberVariable(c123v4, c123v5, c123v6)
-      c123v2 = mMovie
-      c123v4 = "Container.CounterElement"
-      c123v5 = 1
-      c123v2:SetNumberVariable(c123v4, c123v5, c123v1)
-      __renovice_state_0 = 5
-    end
-    if __renovice_state_0 == 5 then
       c123v2 = mMovie
       c123v4 = "Container.CounterElement.Label"
       c123v5 = 44
@@ -6356,10 +5814,6 @@
       c123v3:Name__863e56e7(c123v5, c123v6, c123v7)
       c123v3 = v59
       c123v3()
-      __renovice_state_0 = 6
-    end
-    if __renovice_state_0 == 6 then
-      do return end
     end
     do return end
   end

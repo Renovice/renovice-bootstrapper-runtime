@@ -164,7 +164,6 @@
   v35.shouldPlayNightmareHackDoor = v36
   v35 = function()
     local c1v0, c1v1, c1v2, c1v3, c1v4, c1v5, c1v6, c1v7, c1v8
-    local __renovice_state_0 = 0
     c1v0 = gGameRules
     c1v0 = c1v0:GetMission()
     c1v1 = c1v0.minEnemyLevel
@@ -172,111 +171,50 @@
     c1v3 = gGameRules
     c1v3 = c1v3:IsNightmareMode()
     c1v4 = 1
-    if not (c1v1 <= c1v4) then
-      __renovice_state_0 = 4
-    else
-      __renovice_state_0 = 1
-    end
-    if __renovice_state_0 == 1 then
-      c1v4 = 1
-      if (not (c1v2 <= c1v4) or c1v3 ~= true) then
-        __renovice_state_0 = 4
-      else
-        __renovice_state_0 = 3
-      end
-    end
-    if __renovice_state_0 == 3 then
+    if ((c1v1 <= c1v4 and c1v2 <= 1) and c1v3 == true) then
       c1v1 = 17
       c1v2 = 22
-      __renovice_state_0 = 7
-    end
-    if __renovice_state_0 == 4 then
+    else
       c1v4 = 1
-      if not (c1v1 <= c1v4) then
-        __renovice_state_0 = 7
-      else
-        __renovice_state_0 = 5
+      if (c1v1 <= c1v4 and c1v2 <= 1) then
+        c1v1 = 8
+        c1v2 = 12
       end
     end
-    if __renovice_state_0 == 5 then
-      c1v4 = 1
-      if not (c1v2 <= c1v4) then
-        __renovice_state_0 = 7
-      else
-        __renovice_state_0 = 6
-      end
-    end
-    if __renovice_state_0 == 6 then
-      c1v1 = 8
-      c1v2 = 12
-      __renovice_state_0 = 7
-    end
-    if __renovice_state_0 == 7 then
-      c1v4 = gRegion
-      c1v4 = c1v4:GetHumanPlayerAvatars()
-      c1v5 = #c1v4
-      c1v6 = 4
-      if not (c1v6 <= c1v5) then
-        __renovice_state_0 = 9
-      else
-        __renovice_state_0 = 8
-      end
-    end
-    if __renovice_state_0 == 8 then
+    c1v4 = gRegion
+    c1v4 = c1v4:GetHumanPlayerAvatars()
+    c1v5 = #c1v4
+    c1v6 = 4
+    if c1v6 <= c1v5 then
       c1v5 = v28
       c1v7 = c1v1 + 7
       c1v8 = c1v2 + 8
       c1v5:Name__a4aee1b4(c1v7, c1v8)
       do return end
     end
-    if __renovice_state_0 == 9 then
-      c1v5 = #c1v4
-      c1v6 = 3
-      if not (c1v6 <= c1v5) then
-        __renovice_state_0 = 11
-      else
-        __renovice_state_0 = 10
-      end
-    end
-    if __renovice_state_0 == 10 then
+    c1v5 = #c1v4
+    c1v6 = 3
+    if c1v6 <= c1v5 then
       c1v5 = v28
       c1v7 = c1v1 + 4
       c1v8 = c1v2 + 5
       c1v5:Name__a4aee1b4(c1v7, c1v8)
       do return end
     end
-    if __renovice_state_0 == 11 then
-      c1v5 = #c1v4
-      c1v6 = 2
-      if not (c1v6 <= c1v5) then
-        __renovice_state_0 = 13
-      else
-        __renovice_state_0 = 12
-      end
-    end
-    if __renovice_state_0 == 12 then
+    c1v5 = #c1v4
+    c1v6 = 2
+    if c1v6 <= c1v5 then
       c1v5 = v28
       c1v7 = c1v1 + 2
       c1v8 = c1v2 + 3
       c1v5:Name__a4aee1b4(c1v7, c1v8)
       do return end
     end
-    if __renovice_state_0 == 13 then
-      c1v5 = #c1v4
-      c1v6 = 1
-      if not (c1v6 <= c1v5) then
-        __renovice_state_0 = 15
-      else
-        __renovice_state_0 = 14
-      end
-    end
-    if __renovice_state_0 == 14 then
+    c1v5 = #c1v4
+    c1v6 = 1
+    if c1v6 <= c1v5 then
       c1v5 = v28
       c1v5:Name__a4aee1b4(c1v1, c1v2)
-      __renovice_state_0 = 15
-    end
-    if __renovice_state_0 == 15 then
-      do return end
     end
     do return end
   end
@@ -331,23 +269,12 @@
     c3v5 = 0
     while true do
       c3v6 = beamDelay
-      if not (c3v5 < c3v6) then break end
-      c3v6 = IsNull
-      c3v6 = c3v6(c3v2)
-      if c3v6 then break end
-      c3v7 = _T.gHitTrap
-      c3v6 = IsNull
-      c3v6 = c3v6(c3v7)
-      if not c3v6 then break end
+      if ((not (c3v5 < c3v6) or IsNull(c3v2)) or not IsNull(_T.gHitTrap)) then break end
       if c3v4 then
         c3v6 = c3v0:GetAttachParent()
         c3v7 = IsNull
         c3v7 = c3v7(c3v6)
-        if not c3v7 then
-          c3v7 = c3v6:DamageControl()
-          c3v7 = c3v7:GetShield()
-          if c3v7 == 0 then break end
-        end
+        if (not c3v7 and c3v6:DamageControl():GetShield() == 0) then break end
       end
       c3v3 = c3v2:GetPosition()
       c3v0:SetEndPoint(c3v3)
@@ -367,68 +294,55 @@
     c3v8 = _T.gHitTrap
     c3v7 = IsNull
     c3v7 = c3v7(c3v8)
-    if not c3v7 then
-      c3v7 = IsNull
-      c3v7 = c3v7(c3v6)
-      if not c3v7 then
-        c3v7 = c3v6:DamageControl()
-        c3v9 = 0
-        c3v10 = false
-        c3v7:SetShield(c3v9, c3v10)
-      end
+    if (not c3v7 and not IsNull(c3v6)) then
+      c3v7 = c3v6:DamageControl()
+      c3v9 = 0
+      c3v10 = false
+      c3v7:SetShield(c3v9, c3v10)
     end
     if c3v4 then
-      repeat
-        c3v8 = _T.NoShieldCooldown
-        c3v7 = IsNull
-        c3v7 = c3v7(c3v8)
-        if not c3v7 then
-          c3v7 = _T.NoShieldCooldown
-          c3v8 = 0
-          if not (c3v7 <= c3v8) then break end
-        end
-        c3v7 = c3v6:DamageControl()
-        c3v7 = c3v7:GetShield()
-        if c3v7 == 0 then
-          c3v7 = _T
-          c3v8 = 15
-          c3v7.NoShieldCooldown = c3v8
-          c3v7 = Engine.DamageData
-          c3v7 = c3v7()
-          v30 = c3v7
-          c3v7 = v30
-          c3v8 = 200
-          c3v7.baseAmount = c3v8
-          c3v7 = v30
-          c3v9 = 19
-          c3v10 = true
-          c3v7:SetProc(c3v9, c3v10)
-          c3v7 = gRegion
-          c3v7 = c3v7:GetHumanPlayerAvatars()
-          c3v8 = c3v6:GetPosition()
-          c3v9 = ipairs
-          c3v9, c3v10, c3v11 = c3v9(c3v7)
-          for __renovice_for_2_0_0, __renovice_for_2_0_1 in c3v9, c3v10, c3v11 do
-            c3v14 = __renovice_for_2_0_1:DistanceToPoint(c3v8)
-            c3v15 = 10
-            if not (c3v14 <= c3v15) then
-              continue
-            end
-            c3v15 = __renovice_for_2_0_1:GetPosition()
-            c3v14 = c3v15 - c3v8
-            c3v15 = v30
-            c3v16 = c3v14 * 100
-            c3v15:SetImpulse(c3v16)
-            c3v16 = v30
-            __renovice_for_2_0_1:DamageDD(c3v16)
+      c3v8 = _T.NoShieldCooldown
+      c3v7 = IsNull
+      c3v7 = c3v7(c3v8)
+      if ((c3v7 or _T.NoShieldCooldown <= 0) and c3v6:DamageControl():GetShield() == 0) then
+        c3v7 = _T
+        c3v8 = 15
+        c3v7.NoShieldCooldown = c3v8
+        c3v7 = Engine.DamageData
+        c3v7 = c3v7()
+        v30 = c3v7
+        c3v7 = v30
+        c3v8 = 200
+        c3v7.baseAmount = c3v8
+        c3v7 = v30
+        c3v9 = 19
+        c3v10 = true
+        c3v7:SetProc(c3v9, c3v10)
+        c3v7 = gRegion
+        c3v7 = c3v7:GetHumanPlayerAvatars()
+        c3v8 = c3v6:GetPosition()
+        c3v9 = ipairs
+        c3v9, c3v10, c3v11 = c3v9(c3v7)
+        for __renovice_for_2_0_0, __renovice_for_2_0_1 in c3v9, c3v10, c3v11 do
+          c3v14 = __renovice_for_2_0_1:DistanceToPoint(c3v8)
+          c3v15 = 10
+          if not (c3v14 <= c3v15) then
+            continue
           end
-          c3v9 = gRegion
-          c3v11 = v29
-          c3v12 = c3v6:GetPosition()
-          c3v13 = ZERO_ROTATION
-          c3v9:CreateEntity(c3v11, c3v12, c3v13)
+          c3v15 = __renovice_for_2_0_1:GetPosition()
+          c3v14 = c3v15 - c3v8
+          c3v15 = v30
+          c3v16 = c3v14 * 100
+          c3v15:SetImpulse(c3v16)
+          c3v16 = v30
+          __renovice_for_2_0_1:DamageDD(c3v16)
         end
-      until true
+        c3v9 = gRegion
+        c3v11 = v29
+        c3v12 = c3v6:GetPosition()
+        c3v13 = ZERO_ROTATION
+        c3v9:CreateEntity(c3v11, c3v12, c3v13)
+      end
     end
     do return end
   end
@@ -543,10 +457,7 @@
     c7v13 = c7v0:GetAttachment(c7v15)
     c7v16 = coreReverseSeqType
     c7v14 = c7v0:GetAttachment(c7v16)
-    c7v15 = gRegion
-    c7v17 = v15
-    c7v15 = c7v15:FindTagged(c7v17)
-    v12 = c7v15
+    v12 = gRegion:FindTagged(v15)
     c7v15 = gRegion
     c7v17 = v18
     c7v15 = c7v15:FindFirstTagged(c7v17)
@@ -578,22 +489,19 @@
     c7v17(c7v18)
     c7v17 = IsNull
     c7v17 = c7v17(c7v0)
-    if not c7v17 then
-      c7v17 = v26
-      if c7v17 then
-        c7v20 = Symbol
-        c7v0:Name__1d1bbf9c(c7v8, c7v20())
-        c7v19 = false
-        c7v0:Name__33e52783(c7v19)
-        c7v17 = c7v0:DamageControl()
-        c7v19 = v25
-        c7v17:RemoveDamageModifier(c7v19)
-        c7v17 = c7v0:DamageControl()
-        c7v19 = 0
-        c7v17:SetShield(c7v19)
-        c7v17 = gGameRules
-        c7v17:Name__b2dacfd1(c7v0)
-      end
+    if (not c7v17 and v26) then
+      c7v20 = Symbol
+      c7v0:Name__1d1bbf9c(c7v8, c7v20())
+      c7v19 = false
+      c7v0:Name__33e52783(c7v19)
+      c7v17 = c7v0:DamageControl()
+      c7v19 = v25
+      c7v17:RemoveDamageModifier(c7v19)
+      c7v17 = c7v0:DamageControl()
+      c7v19 = 0
+      c7v17:SetShield(c7v19)
+      c7v17 = gGameRules
+      c7v17:Name__b2dacfd1(c7v0)
     end
     while true do
       c7v18 = _T.AddHudTracker
@@ -611,15 +519,7 @@
       c7v18 = 0
       c7v17(c7v18)
     end
-    c7v17 = _T.AddHudTracker
-    c7v18 = "RMHealthTracker"
-    c7v19 = v8
-    c7v19 = c7v19.HT_HEALTH_TRACKER
-    c7v20 = 0.5
-    c7v21 = false
-    c7v22 = false
-    c7v17 = c7v17(c7v18, c7v19, c7v20, c7v21, c7v22)
-    v34 = c7v17
+    v34 = _T.AddHudTracker("RMHealthTracker", v8.HT_HEALTH_TRACKER, 0.5, false, false)
     c7v17 = v34
     c7v17 = c7v17.SetTarget
     c7v17(c7v0)
@@ -634,17 +534,11 @@
     c7v17(c7v18)
     c7v17 = gRegion
     c7v17 = c7v17:IsMaster()
-    if c7v17 then
+    if (c7v17 and gGameRules:GetNetPersistentVar(v23, 2) == 2) then
       c7v17 = gGameRules
       c7v19 = v23
-      c7v20 = 2
-      c7v17 = c7v17:GetNetPersistentVar(c7v19, c7v20)
-      if c7v17 == 2 then
-        c7v17 = gGameRules
-        c7v19 = v23
-        c7v20 = 0
-        c7v17:SetNetPersistentVar(c7v19, c7v20)
-      end
+      c7v20 = 0
+      c7v17:SetNetPersistentVar(c7v19, c7v20)
     end
     c7v17 = nil
     c7v18 = gGameRules
@@ -689,12 +583,7 @@
     while true do
       c7v21 = IsNull
       c7v21 = c7v21(c7v8)
-      if c7v21 then break end
-      c7v21 = IsNull
-      c7v21 = c7v21(c7v0)
-      if c7v21 then break end
-      c7v21 = _T.retrievalComplete
-      if c7v21 then break end
+      if ((c7v21 or IsNull(c7v0)) or _T.retrievalComplete) then break end
       c7v21 = gRegion
       c7v21 = c7v21:GetHumanPlayerAvatars()
       c7v22 = #c7v21
@@ -726,61 +615,47 @@
         c7v34 = c7v21[__renovice_for_6_1_0]
         c7v36 = gLotusOperatorAvatarType
         c7v34 = c7v34:IsA(c7v36)
-        if c7v34 then
-          continue
-        end
-        c7v34 = c7v21[__renovice_for_6_1_0]
-        c7v34 = c7v34:IsKilled()
-        if c7v34 then
-          continue
-        end
-        c7v34 = c7v21[__renovice_for_6_1_0]
-        c7v34 = c7v34:IsPreDeath()
-        if c7v34 then
-          continue
-        end
-        c7v35 = c7v21[__renovice_for_6_1_0]
-        c7v35 = c7v35:DistanceToEntity(c7v0)
-        c7v36 = retrievalPushRadius
-        if not (c7v35 < c7v36) then
-          c7v34 = false
-        else
-          c7v34 = true
-        end
-        if c7v34 then
-          c7v24 = c7v24 or c7v34
+        if ((not c7v34 and not c7v21[__renovice_for_6_1_0]:IsKilled()) and not c7v21[__renovice_for_6_1_0]:IsPreDeath()) then
           c7v35 = c7v21[__renovice_for_6_1_0]
-          c7v35 = c7v35:DamageControl()
-          c7v35 = c7v35:GetShield()
-          c7v36 = c7v21[__renovice_for_6_1_0]
-          c7v36 = c7v36:DamageControl()
-          c7v36 = c7v36:GetMaxShield()
-          c7v37 = c7v21[__renovice_for_6_1_0]
-          c7v37 = c7v37:GetHealth()
-          c7v38 = 0
-          if c7v38 < c7v35 then
-            c7v23 = c7v23 + 1
-            c7v27 = c7v27 + c7v35
+          c7v35 = c7v35:DistanceToEntity(c7v0)
+          c7v36 = retrievalPushRadius
+          if not (c7v35 < c7v36) then
+            c7v34 = false
           else
-            if c7v36 == 0 then
-              c7v38 = 0
-              if c7v38 < c7v37 then
+            c7v34 = true
+          end
+          if c7v34 then
+            c7v24 = c7v24 or c7v34
+            c7v35 = c7v21[__renovice_for_6_1_0]
+            c7v35 = c7v35:DamageControl()
+            c7v35 = c7v35:GetShield()
+            c7v36 = c7v21[__renovice_for_6_1_0]
+            c7v36 = c7v36:DamageControl()
+            c7v36 = c7v36:GetMaxShield()
+            c7v37 = c7v21[__renovice_for_6_1_0]
+            c7v37 = c7v37:GetHealth()
+            c7v38 = 0
+            if c7v38 < c7v35 then
+              c7v23 = c7v23 + 1
+              c7v27 = c7v27 + c7v35
+            else
+              if (c7v36 == 0 and 0 < c7v37) then
                 c7v23 = c7v23 + 1
                 c7v27 = c7v27 + c7v37
               end
             end
           end
-        end
-        c7v35 = c7v24
-        if c7v35 then
-          c7v36 = 0
-          if not (c7v36 < c7v27) then
-            c7v35 = false
-          else
-            c7v35 = true
+          c7v35 = c7v24
+          if c7v35 then
+            c7v36 = 0
+            if not (c7v36 < c7v27) then
+              c7v35 = false
+            else
+              c7v35 = true
+            end
           end
+          c7v24 = c7v35
         end
-        c7v24 = c7v35
       end
       c7v31 = c7v8:GetPosition()
       c7v32 = false
@@ -837,19 +712,11 @@
           end
         end
       end
-      if not c7v19 then
+      if ((not c7v19 and gGameRules:GetMissionType() == 18) and 0.5 < c7v28) then
         c7v35 = gGameRules
-        c7v35 = c7v35:GetMissionType()
-        c7v36 = 18
-        if c7v35 == c7v36 then
-          c7v35 = 0.5
-          if c7v35 < c7v28 then
-            c7v35 = gGameRules
-            c7v37 = "Fomorian Core Transport"
-            c7v35:AddRaidProgressTag(c7v37)
-            c7v19 = true
-          end
-        end
+        c7v37 = "Fomorian Core Transport"
+        c7v35:AddRaidProgressTag(c7v37)
+        c7v19 = true
       end
       c7v36 = _T.gTestingRaidPerf
       c7v35 = IsNull
@@ -862,17 +729,13 @@
       c7v36 = _T.NoShieldCooldown
       c7v35 = IsNull
       c7v35 = c7v35(c7v36)
-      if not c7v35 then
-        c7v35 = _T.NoShieldCooldown
-        c7v36 = 0
-        if c7v36 < c7v35 then
-          c7v35 = _T
-          c7v37 = _T.NoShieldCooldown
-          c7v38 = Name__f3c503f8
-          c7v38 = c7v38()
-          c7v36 = c7v37 - c7v38
-          c7v35.NoShieldCooldown = c7v36
-        end
+      if (not c7v35 and _T.NoShieldCooldown > 0) then
+        c7v35 = _T
+        c7v37 = _T.NoShieldCooldown
+        c7v38 = Name__f3c503f8
+        c7v38 = c7v38()
+        c7v36 = c7v37 - c7v38
+        c7v35.NoShieldCooldown = c7v36
       end
       if c7v34 then
         c7v35 = _T
@@ -884,226 +747,7 @@
       else
         if c7v22 == 0 then
         else
-          local __renovice_state_0 = -1
-          if ((not c7v24 or not c7v25) or not c7v26) then
-            __renovice_state_0 = 3
-          else
-            __renovice_state_0 = 1
-          end
-          if __renovice_state_0 == 1 then
-            c7v35 = 0
-            if not (c7v35 < c7v23) then
-              __renovice_state_0 = 3
-            else
-              __renovice_state_0 = 2
-            end
-          end
-          if __renovice_state_0 == 2 then
-            c7v36 = _T.gHitTrap
-            c7v35 = IsNull
-            c7v35 = c7v35(c7v36)
-            if c7v35 then
-              __renovice_state_0 = -1
-            else
-              __renovice_state_0 = 3
-            end
-          end
-          if __renovice_state_0 == 3 then
-            c7v35 = _T.gTestingRaidPerf
-            if not c7v35 then
-              __renovice_state_0 = 5
-            else
-              __renovice_state_0 = 4
-            end
-          end
-          if __renovice_state_0 == 4 then
-            c7v35 = 0.15
-            if not (c7v28 < c7v35) then
-              __renovice_state_0 = 5
-            else
-              __renovice_state_0 = -1
-            end
-          end
-          if __renovice_state_0 == 5 then
-            c7v36 = _T.gHitTrap
-            c7v35 = IsNull
-            c7v35 = c7v35(c7v36)
-            if c7v35 then
-              __renovice_state_0 = 10
-            else
-              __renovice_state_0 = 6
-            end
-          end
-          if __renovice_state_0 == 6 then
-            c7v37 = trapFx
-            c7v35 = c7v10:HasAttachment(c7v37)
-            if c7v35 then
-              __renovice_state_0 = 10
-            else
-              __renovice_state_0 = 7
-            end
-          end
-          if __renovice_state_0 == 7 then
-            c7v35 = _T.gTestingRaidPerf
-            if c7v35 then
-              __renovice_state_0 = 10
-            else
-              __renovice_state_0 = 8
-            end
-          end
-          if __renovice_state_0 == 8 then
-            c7v35 = _T
-            c7v36 = "STOPPED"
-            c7v35.moverState = c7v36
-            c7v8:StopMovement()
-            c7v37 = trapFx
-            c7v38 = EMPTY_SYMBOL
-            c7v10:Attach(c7v37, c7v38)
-            c7v37 = trapFx
-            c7v38 = EMPTY_SYMBOL
-            c7v8:Attach(c7v37, c7v38)
-            c7v35 = IsNull
-            c7v35 = c7v35(c7v17)
-            if c7v35 then
-              __renovice_state_0 = 26
-            else
-              __renovice_state_0 = 9
-            end
-          end
-          if __renovice_state_0 == 9 then
-            c7v17:Enable()
-            __renovice_state_0 = 26
-          end
-          if __renovice_state_0 == 10 then
-            c7v36 = _T.gHitTrap
-            c7v35 = IsNull
-            c7v35 = c7v35(c7v36)
-            if c7v35 then
-              __renovice_state_0 = 18
-            else
-              __renovice_state_0 = 11
-            end
-          end
-          if __renovice_state_0 == 11 then
-            c7v35 = _T.gHitTrap
-            c7v35 = c7v35:IsEnabled()
-            if c7v35 then
-              __renovice_state_0 = 18
-            else
-              __renovice_state_0 = 12
-            end
-          end
-          if __renovice_state_0 == 12 then
-            c7v35 = _T
-            c7v36 = nil
-            c7v35.gHitTrap = c7v36
-            c7v37 = trapFx
-            c7v35 = c7v10:GetAttachment(c7v37)
-            c7v36 = IsNull
-            c7v36 = c7v36(c7v35)
-            if c7v36 then
-              __renovice_state_0 = 14
-            else
-              __renovice_state_0 = 13
-            end
-          end
-          if __renovice_state_0 == 13 then
-            c7v35:Destroy()
-            __renovice_state_0 = 14
-          end
-          if __renovice_state_0 == 14 then
-            c7v38 = trapFx
-            c7v35 = c7v8:GetAttachment(c7v38)
-            c7v36 = IsNull
-            c7v36 = c7v36(c7v35)
-            if c7v36 then
-              __renovice_state_0 = 16
-            else
-              __renovice_state_0 = 15
-            end
-          end
-          if __renovice_state_0 == 15 then
-            c7v35:Destroy()
-            __renovice_state_0 = 16
-          end
-          if __renovice_state_0 == 16 then
-            c7v36 = IsNull
-            c7v36 = c7v36(c7v17)
-            if c7v36 then
-              __renovice_state_0 = 26
-            else
-              __renovice_state_0 = 17
-            end
-          end
-          if __renovice_state_0 == 17 then
-            c7v17:Disable()
-            __renovice_state_0 = 26
-          end
-          if __renovice_state_0 == 18 then
-            c7v35 = Name__0082a838
-            if not c7v35 then
-              __renovice_state_0 = 25
-            else
-              __renovice_state_0 = 19
-            end
-          end
-          if __renovice_state_0 == 19 then
-            c7v35 = v0[c7v22]
-            if not (c7v35 < c7v1) then
-              __renovice_state_0 = 25
-            else
-              __renovice_state_0 = 20
-            end
-          end
-          if __renovice_state_0 == 20 then
-            c7v35 = 0.17
-            if (not (c7v35 < c7v28) or c7v32) then
-              __renovice_state_0 = 25
-            else
-              __renovice_state_0 = 21
-            end
-          end
-          if __renovice_state_0 == 21 then
-            c7v35 = _T.gHitTrap
-            if c7v35 then
-              __renovice_state_0 = 25
-            else
-              __renovice_state_0 = 22
-            end
-          end
-          if __renovice_state_0 == 22 then
-            c7v35 = v26
-            if not c7v35 then
-              __renovice_state_0 = 24
-            else
-              __renovice_state_0 = 23
-            end
-          end
-          if __renovice_state_0 == 23 then
-            c7v35 = gGameRules
-            c7v37 = v23
-            c7v38 = 1
-            c7v35:SetNetPersistentVar(c7v37, c7v38)
-            __renovice_state_0 = 24
-          end
-          if __renovice_state_0 == 24 then
-            c7v35 = _T
-            c7v36 = "BACKWARD"
-            c7v35.moverState = c7v36
-            c7v37 = v3[c7v22]
-            c7v8:SetAnimationTime(c7v37)
-            c7v8:StartMovement()
-            c7v8:Name__d84e370b()
-            __renovice_state_0 = 26
-          end
-          if __renovice_state_0 == 25 then
-            c7v35 = _T
-            c7v36 = "STOPPED"
-            c7v35.moverState = c7v36
-            c7v8:StopMovement()
-            __renovice_state_0 = 26
-          end
-          if __renovice_state_0 ~= 26 then
+          if (((((c7v24 and c7v25) and c7v26) and 0 < c7v23) and IsNull(_T.gHitTrap)) or (_T.gTestingRaidPerf and c7v28 < 0.15)) then
             c7v35 = _T
             c7v36 = "FORWARD"
             c7v35.moverState = c7v36
@@ -1121,6 +765,78 @@
             end
             c7v8:StartForwardMovement()
             c7v1 = 0
+          else
+            c7v36 = _T.gHitTrap
+            c7v35 = IsNull
+            c7v35 = c7v35(c7v36)
+            if ((not c7v35 and not c7v10:HasAttachment(trapFx)) and not _T.gTestingRaidPerf) then
+              c7v35 = _T
+              c7v36 = "STOPPED"
+              c7v35.moverState = c7v36
+              c7v8:StopMovement()
+              c7v37 = trapFx
+              c7v38 = EMPTY_SYMBOL
+              c7v10:Attach(c7v37, c7v38)
+              c7v37 = trapFx
+              c7v38 = EMPTY_SYMBOL
+              c7v8:Attach(c7v37, c7v38)
+              c7v35 = IsNull
+              c7v35 = c7v35(c7v17)
+              if not c7v35 then
+                c7v17:Enable()
+              end
+            else
+              c7v36 = _T.gHitTrap
+              c7v35 = IsNull
+              c7v35 = c7v35(c7v36)
+              if (not c7v35 and not _T.gHitTrap:IsEnabled()) then
+                c7v35 = _T
+                c7v36 = nil
+                c7v35.gHitTrap = c7v36
+                c7v37 = trapFx
+                c7v35 = c7v10:GetAttachment(c7v37)
+                c7v36 = IsNull
+                c7v36 = c7v36(c7v35)
+                if not c7v36 then
+                  c7v35:Destroy()
+                end
+                c7v38 = trapFx
+                c7v35 = c7v8:GetAttachment(c7v38)
+                c7v36 = IsNull
+                c7v36 = c7v36(c7v35)
+                if not c7v36 then
+                  c7v35:Destroy()
+                end
+                c7v36 = IsNull
+                c7v36 = c7v36(c7v17)
+                if not c7v36 then
+                  c7v17:Disable()
+                end
+              else
+                c7v35 = Name__0082a838
+                if ((((c7v35 and v0[c7v22] < c7v1) and 0.17 < c7v28) and not c7v32) and not _T.gHitTrap) then
+                  c7v35 = v26
+                  if c7v35 then
+                    c7v35 = gGameRules
+                    c7v37 = v23
+                    c7v38 = 1
+                    c7v35:SetNetPersistentVar(c7v37, c7v38)
+                  end
+                  c7v35 = _T
+                  c7v36 = "BACKWARD"
+                  c7v35.moverState = c7v36
+                  c7v37 = v3[c7v22]
+                  c7v8:SetAnimationTime(c7v37)
+                  c7v8:StartMovement()
+                  c7v8:Name__d84e370b()
+                else
+                  c7v35 = _T
+                  c7v36 = "STOPPED"
+                  c7v35.moverState = c7v36
+                  c7v8:StopMovement()
+                end
+              end
+            end
           end
         end
       end
@@ -1377,142 +1093,88 @@
             c7v46 = beamType
             c7v43 = IsNull
             c7v43 = c7v43(c7v44:GetAttachment(c7v46))
-            if not c7v43 then
-              continue
-            end
-            c7v43 = c7v21[__renovice_for_6_3_0]
-            c7v43 = c7v43:Name__7f7b27a9()
-            if not c7v43 then
-              continue
-            end
-            c7v44 = _T.gHitTrap
-            c7v43 = IsNull
-            c7v43 = c7v43(c7v44)
-            if not c7v43 then
-              continue
-            end
-            c7v43 = c7v21[__renovice_for_6_3_0]
-            c7v45 = gLotusOperatorAvatarType
-            c7v43 = c7v43:IsA(c7v45)
-            if c7v43 then
-              continue
-            end
-            c7v43 = c7v21[__renovice_for_6_3_0]
-            c7v43 = c7v43:IsKilled()
-            if c7v43 then
-              continue
-            end
-            c7v43 = c7v21[__renovice_for_6_3_0]
-            c7v43 = c7v43:IsPreDeath()
-            if c7v43 then
-              continue
-            end
-            repeat
-              c7v43 = 0
-              if not (c7v43 < c7v41) then
-                if c7v42 ~= 0 then break end
-                c7v43 = 0
-                if not (c7v43 < c7v40) then break end
+            if (c7v43 and c7v21[__renovice_for_6_3_0]:Name__7f7b27a9()) then
+              c7v44 = _T.gHitTrap
+              c7v43 = IsNull
+              c7v43 = c7v43(c7v44)
+              if ((((c7v43 and not c7v21[__renovice_for_6_3_0]:IsA(gLotusOperatorAvatarType)) and not c7v21[__renovice_for_6_3_0]:IsKilled()) and not c7v21[__renovice_for_6_3_0]:IsPreDeath()) and (0 < c7v41 or (c7v42 == 0 and 0 < c7v40))) then
+                c7v45 = 0
+                c7v43 = c7v39:Name__ccefdb4a(c7v45)
+                c7v44 = c7v21[__renovice_for_6_3_0]
+                c7v46 = beamType
+                c7v44:Attach(c7v46, c7v43)
+                c7v44 = c7v21[__renovice_for_6_3_0]
+                c7v46 = avProjType
+                c7v47 = EMPTY_SYMBOL
+                c7v44:Attach(c7v46, c7v47)
               end
-              c7v45 = 0
-              c7v43 = c7v39:Name__ccefdb4a(c7v45)
-              c7v44 = c7v21[__renovice_for_6_3_0]
-              c7v46 = beamType
-              c7v44:Attach(c7v46, c7v43)
-              c7v44 = c7v21[__renovice_for_6_3_0]
-              c7v46 = avProjType
-              c7v47 = EMPTY_SYMBOL
-              c7v44:Attach(c7v46, c7v47)
-            until true
+            end
           end
         end
       end
       c7v35 = Name__f49faa77
       c7v36 = 0
-      if c7v36 < c7v35 then
-        c7v35 = 0.2
-        if c7v35 <= c7v3 then
-          c7v35 = 0
-          if c7v35 < c7v23 then
-            c7v37 = 1
-            c7v35 = #c7v21
-            c7v36 = 1
-            for __renovice_for_6_4_0 = c7v37, c7v35, c7v36 do
-              c7v41 = Name__f49faa77
-              c7v40 = c7v41 * 0.2
-              c7v39 = c7v40 / c7v23
-              c7v38 = c7v39 + c7v5
-              c7v40 = 4 / c7v23
-              c7v39 = c7v40 + c7v6
-              c7v42 = 1
-              c7v40 = math.max
-              c7v38 = c7v40(c7v38, c7v42)
-              c7v42 = 1
-              c7v40 = math.max
-              c7v39 = c7v40(c7v39, c7v42)
-              c7v41 = c7v21[__renovice_for_6_4_0]
-              c7v41 = c7v41:DistanceToEntity(c7v0)
-              c7v42 = retrievalPushRadius
-              if not (c7v41 < c7v42) then
-                c7v40 = false
-              else
-                c7v40 = true
-              end
-              if ((c7v40 and c7v25) and c7v26) then
-                c7v42 = _T.gHitTrap
-                c7v41 = IsNull
-                c7v41 = c7v41(c7v42)
-                if not c7v41 then
-                  continue
-                end
-                c7v41 = c7v21[__renovice_for_6_4_0]
-                c7v43 = gLotusOperatorAvatarType
-                c7v41 = c7v41:IsA(c7v43)
-                if c7v41 then
-                  continue
-                end
-                c7v41 = c7v21[__renovice_for_6_4_0]
-                c7v41 = c7v41:DamageControl()
-                c7v42 = c7v41:GetShield()
-                c7v43 = c7v21[__renovice_for_6_4_0]
-                c7v43 = c7v43:GetHealth()
-                c7v44 = c7v41:GetMaxShield()
-                c7v45 = 0
-                if c7v45 < c7v42 then
-                  c7v47 = math.floor
-                  c7v47 = c7v47(c7v38)
-                  c7v46 = c7v42 - c7v47
-                  c7v47 = 0
-                  c7v45 = math.max
-                  c7v48 = c7v45(c7v46, c7v47)
-                  c7v41:SetShield(c7v48)
-                  c7v46 = math.floor
-                  c7v46 = c7v46(c7v38)
-                  c7v5 = c7v38 - c7v46
-                end
-                if c7v44 ~= 0 then
-                  continue
-                end
-                c7v45 = 100
-                if not (c7v45 < c7v43) then
-                  continue
-                end
-                c7v47 = math.floor
-                c7v47 = c7v47(c7v39)
-                c7v46 = c7v43 - c7v47
-                c7v47 = 0
-                c7v45 = math.max
-                c7v45 = c7v45(c7v46, c7v47)
-                c7v46 = c7v21[__renovice_for_6_4_0]
-                c7v46:SetHealth(c7v45)
-                c7v46 = math.floor
-                c7v46 = c7v46(c7v39)
-                c7v6 = c7v39 - c7v46
-              end
+      if ((c7v36 < c7v35 and 0.2 <= c7v3) and 0 < c7v23) then
+        c7v37 = 1
+        c7v35 = #c7v21
+        c7v36 = 1
+        for __renovice_for_6_4_0 = c7v37, c7v35, c7v36 do
+          c7v41 = Name__f49faa77
+          c7v40 = c7v41 * 0.2
+          c7v39 = c7v40 / c7v23
+          c7v38 = c7v39 + c7v5
+          c7v40 = 4 / c7v23
+          c7v39 = c7v40 + c7v6
+          c7v42 = 1
+          c7v40 = math.max
+          c7v38 = c7v40(c7v38, c7v42)
+          c7v42 = 1
+          c7v40 = math.max
+          c7v39 = c7v40(c7v39, c7v42)
+          c7v41 = c7v21[__renovice_for_6_4_0]
+          c7v41 = c7v41:DistanceToEntity(c7v0)
+          c7v42 = retrievalPushRadius
+          if not (c7v41 < c7v42) then
+            c7v40 = false
+          else
+            c7v40 = true
+          end
+          if ((((c7v40 and c7v25) and c7v26) and IsNull(_T.gHitTrap)) and not c7v21[__renovice_for_6_4_0]:IsA(gLotusOperatorAvatarType)) then
+            c7v41 = c7v21[__renovice_for_6_4_0]
+            c7v41 = c7v41:DamageControl()
+            c7v42 = c7v41:GetShield()
+            c7v43 = c7v21[__renovice_for_6_4_0]
+            c7v43 = c7v43:GetHealth()
+            c7v44 = c7v41:GetMaxShield()
+            c7v45 = 0
+            if c7v45 < c7v42 then
+              c7v47 = math.floor
+              c7v47 = c7v47(c7v38)
+              c7v46 = c7v42 - c7v47
+              c7v47 = 0
+              c7v45 = math.max
+              c7v48 = c7v45(c7v46, c7v47)
+              c7v41:SetShield(c7v48)
+              c7v46 = math.floor
+              c7v46 = c7v46(c7v38)
+              c7v5 = c7v38 - c7v46
             end
-            c7v3 = c7v3 - 0.2
+            if (c7v44 == 0 and 100 < c7v43) then
+              c7v47 = math.floor
+              c7v47 = c7v47(c7v39)
+              c7v46 = c7v43 - c7v47
+              c7v47 = 0
+              c7v45 = math.max
+              c7v45 = c7v45(c7v46, c7v47)
+              c7v46 = c7v21[__renovice_for_6_4_0]
+              c7v46:SetHealth(c7v45)
+              c7v46 = math.floor
+              c7v46 = c7v46(c7v39)
+              c7v6 = c7v39 - c7v46
+            end
           end
         end
+        c7v3 = c7v3 - 0.2
       end
       c7v35 = Name__93fc1a44
       c7v36 = 0
@@ -1576,16 +1238,11 @@
     end
     c7v21 = IsNull
     c7v21 = c7v21(c7v10)
-    if not c7v21 then
-      c7v21 = gGameRules
-      c7v21 = c7v21:GetMissionType()
-      c7v22 = 18
-      if c7v21 ~= c7v22 then
-        c7v23 = false
-        c7v24 = true
-        c7v10:SetVisibility(c7v23, c7v24)
-        c7v10:Destroy()
-      end
+    if (not c7v21 and gGameRules:GetMissionType() ~= 18) then
+      c7v23 = false
+      c7v24 = true
+      c7v10:SetVisibility(c7v23, c7v24)
+      c7v10:Destroy()
     end
     c7v21 = IsNull
     c7v21 = c7v21(c7v0)
@@ -1665,57 +1322,49 @@
     c9v4 = _T.gTestingRaidPerf
     c9v3 = IsNull
     c9v3 = c9v3(c9v4)
-    if not c9v3 then
-      c9v3 = _T.gTestingRaidPerf
-      if c9v3 then
-        c9v4 = perfSpawns
-        c9v3 = #c9v4
-        c9v4 = 0
-        if c9v4 < c9v3 then
-          c9v4 = gRegion
-          c9v6 = Symbol
-          c9v7 = "RaidBossSpawn"
-          c9v4 = c9v4:FindTagged(c9v6(c9v7))
-          c9v3 = c9v4[1]
-          c9v6 = Symbol
-          c9v3:SetTag(c9v6())
-          c9v5 = c9v3:GetSpawnPoints()
-          c9v4 = c9v5[1]
-          c9v7 = Symbol
-          c9v4:SetTag(c9v7())
-          c9v5 = gRegion
-          c9v7 = Symbol
-          c9v8 = "G3Spawn"
-          c9v5 = c9v5:FindTagged(c9v7(c9v8))
-          c9v6 = c9v5[1]
-          c9v8 = Symbol
-          c9v6:SetTag(c9v8())
-          c9v6 = c9v5[2]
-          c9v8 = Symbol
-          c9v6:SetTag(c9v8())
-          c9v6 = c9v5[3]
-          c9v8 = Symbol
-          c9v6:SetTag(c9v8())
-          c9v6 = perfSpawns[1]
-          c9v8 = Symbol
-          c9v9 = "RaidBossSpawn"
-          c9v6:SetTag(c9v8(c9v9))
-          c9v7 = perfSpawns[1]
-          c9v7 = c9v7:GetSpawnPoints()
-          c9v6 = c9v7[1]
-          c9v8 = Symbol
-          c9v9 = "HekSpawn"
-          c9v6:SetTag(c9v8(c9v9))
-          c9v8 = 2
-          c9v6 = 4
-          c9v7 = 1
-          for __renovice_for_8_0_0 = c9v8, c9v6, c9v7 do
-            c9v9 = perfSpawns[__renovice_for_8_0_0]
-            c9v11 = Symbol
-            c9v12 = "G3Spawn"
-            c9v9:SetTag(c9v11(c9v12))
-          end
-        end
+    if ((not c9v3 and _T.gTestingRaidPerf) and (#perfSpawns) > 0) then
+      c9v4 = gRegion
+      c9v6 = Symbol
+      c9v7 = "RaidBossSpawn"
+      c9v4 = c9v4:FindTagged(c9v6(c9v7))
+      c9v3 = c9v4[1]
+      c9v6 = Symbol
+      c9v3:SetTag(c9v6())
+      c9v5 = c9v3:GetSpawnPoints()
+      c9v4 = c9v5[1]
+      c9v7 = Symbol
+      c9v4:SetTag(c9v7())
+      c9v5 = gRegion
+      c9v7 = Symbol
+      c9v8 = "G3Spawn"
+      c9v5 = c9v5:FindTagged(c9v7(c9v8))
+      c9v6 = c9v5[1]
+      c9v8 = Symbol
+      c9v6:SetTag(c9v8())
+      c9v6 = c9v5[2]
+      c9v8 = Symbol
+      c9v6:SetTag(c9v8())
+      c9v6 = c9v5[3]
+      c9v8 = Symbol
+      c9v6:SetTag(c9v8())
+      c9v6 = perfSpawns[1]
+      c9v8 = Symbol
+      c9v9 = "RaidBossSpawn"
+      c9v6:SetTag(c9v8(c9v9))
+      c9v7 = perfSpawns[1]
+      c9v7 = c9v7:GetSpawnPoints()
+      c9v6 = c9v7[1]
+      c9v8 = Symbol
+      c9v9 = "HekSpawn"
+      c9v6:SetTag(c9v8(c9v9))
+      c9v8 = 2
+      c9v6 = 4
+      c9v7 = 1
+      for __renovice_for_8_0_0 = c9v8, c9v6, c9v7 do
+        c9v9 = perfSpawns[__renovice_for_8_0_0]
+        c9v11 = Symbol
+        c9v12 = "G3Spawn"
+        c9v9:SetTag(c9v11(c9v12))
       end
     end
     c9v3 = IsNull
@@ -1861,32 +1510,24 @@
     c12v2 = transmissionSet
     c12v1(c12v2)
     c12v1 = gPromotedToHost
-    if not c12v1 then
-      c12v1 = 18
-      if c12v0 ~= c12v1 then
-        c12v1 = v10
-        c12v1 = c12v1.PlayGlobalTransmission
-        c12v2 = _T.MissionTransmissionSet
-        c12v3 = Symbol
-        c12v4 = "ObjectiveStart"
-        c12v1(c12v2, c12v3(c12v4))
-        c12v1 = v11
-        c12v1 = c12v1.SetPrimaryObjText
-        c12v3 = hijackTargetText
-        c12v2 = tostring
-        c12v2 = c12v2(c12v3)
-        c12v1(c12v2)
-      end
+    if (not c12v1 and c12v0 ~= 18) then
+      c12v1 = v10
+      c12v1 = c12v1.PlayGlobalTransmission
+      c12v2 = _T.MissionTransmissionSet
+      c12v3 = Symbol
+      c12v4 = "ObjectiveStart"
+      c12v1(c12v2, c12v3(c12v4))
+      c12v1 = v11
+      c12v1 = c12v1.SetPrimaryObjText
+      c12v3 = hijackTargetText
+      c12v2 = tostring
+      c12v2 = c12v2(c12v3)
+      c12v1(c12v2)
     end
     c12v1 = gPromotedToHost
-    if not c12v1 then
-      c12v2 = startSwitch
-      c12v1 = IsNull
-      c12v1 = c12v1(c12v2)
-      if not c12v1 then
-        c12v1 = startSwitch
-        c12v1:Enable()
-      end
+    if (not c12v1 and not IsNull(startSwitch)) then
+      c12v1 = startSwitch
+      c12v1:Enable()
     end
     c12v1 = Sleep
     c12v2 = 1
@@ -1898,10 +1539,7 @@
     c12v5 = v14
     c12v3 = c12v3:FindTagged(c12v5)
     c12v2 = c12v3[1]
-    c12v3 = gRegion
-    c12v5 = v15
-    c12v3 = c12v3:FindTagged(c12v5)
-    v12 = c12v3
+    v12 = gRegion:FindTagged(v15)
     c12v3 = gRegion
     c12v5 = v16
     c12v3 = c12v3:FindTagged(c12v5)
@@ -2158,28 +1796,20 @@
     while true do
       c12v23 = IsNull
       c12v23 = c12v23(c12v1)
-      if c12v23 then break end
-      c12v23 = c12v1:GetHealth()
-      c12v24 = 0
-      if not (c12v24 < c12v23) then break end
-      c12v23 = _T.retrievalComplete
-      if c12v23 then break end
+      if ((c12v23 or not (c12v1:GetHealth() > 0)) or _T.retrievalComplete) then break end
       c12v23 = c12v1:GetHealthPercentage()
       c12v24 = c12v2:GetDelta()
       c12v25 = intensityDeltas
       __renovice_local_0 = #c12v25
       c12v25 = 0
-      if c12v25 < __renovice_local_0 then
-        __renovice_local_0 = intensityDeltas[1]
-        if __renovice_local_0 < c12v24 then
-          __renovice_local_0 = v28
-          c12v26 = true
-          __renovice_local_0:ResetIntensity(c12v26)
-          __renovice_local_0 = table.remove
-          c12v25 = intensityDeltas
-          c12v26 = 1
-          __renovice_local_0(c12v25, c12v26)
-        end
+      if (c12v25 < __renovice_local_0 and intensityDeltas[1] < c12v24) then
+        __renovice_local_0 = v28
+        c12v26 = true
+        __renovice_local_0:ResetIntensity(c12v26)
+        __renovice_local_0 = table.remove
+        c12v25 = intensityDeltas
+        c12v26 = 1
+        __renovice_local_0(c12v25, c12v26)
       end
       __renovice_local_0 = IsNull
       __renovice_local_0 = __renovice_local_0(c12v22)
@@ -2191,18 +1821,12 @@
           c12v29 = __renovice_for_11_3_1:GetAvatar()
           c12v30 = IsNull
           c12v30 = c12v30(c12v29)
-          if c12v30 then
-            continue
+          if (not c12v30 and c12v29:DistanceToEntity(c12v1) < 15) then
+            c12v22 = c12v29
+            c12v30 = v28
+            c12v30:Name__f05f0d69(c12v22)
+            break
           end
-          c12v30 = c12v29:DistanceToEntity(c12v1)
-          c12v31 = 15
-          if not (c12v30 < c12v31) then
-            continue
-          end
-          c12v22 = c12v29
-          c12v30 = v28
-          c12v30:Name__f05f0d69(c12v22)
-          break
         end
       else
         __renovice_local_0 = c12v22:DistanceToEntity(c12v1)
@@ -2277,44 +1901,34 @@
           end
         end
       end
-      repeat
-        if c12v21 then
-          __renovice_local_0 = _T.moverState
-          if __renovice_local_0 == "BACKWARD" then
-            __renovice_local_0 = v10
-            __renovice_local_0 = __renovice_local_0.PlayGlobalTransmission
-            c12v25 = _T.MissionTransmissionSet
-            c12v26 = Symbol
-            c12v27 = "CoreRetreat"
-            __renovice_local_0(c12v25, c12v26(c12v27))
-            c12v11 = 0
-            c12v21 = false
-            break
-          end
-        end
-        repeat
-          if c12v20 then
-            __renovice_local_0 = _T.moverState
-            if __renovice_local_0 == "STOPPED" then
-              __renovice_local_0 = v10
-              __renovice_local_0 = __renovice_local_0.PlayGlobalTransmission
-              c12v25 = _T.MissionTransmissionSet
-              c12v26 = Symbol
-              c12v27 = "CoreStopped"
-              __renovice_local_0(c12v25, c12v26(c12v27))
-              c12v12 = 0
-              c12v20 = false
-              break
-            end
-          end
+      if (c12v21 and _T.moverState == "BACKWARD") then
+        __renovice_local_0 = v10
+        __renovice_local_0 = __renovice_local_0.PlayGlobalTransmission
+        c12v25 = _T.MissionTransmissionSet
+        c12v26 = Symbol
+        c12v27 = "CoreRetreat"
+        __renovice_local_0(c12v25, c12v26(c12v27))
+        c12v11 = 0
+        c12v21 = false
+      else
+        if (c12v20 and _T.moverState == "STOPPED") then
+          __renovice_local_0 = v10
+          __renovice_local_0 = __renovice_local_0.PlayGlobalTransmission
+          c12v25 = _T.MissionTransmissionSet
+          c12v26 = Symbol
+          c12v27 = "CoreStopped"
+          __renovice_local_0(c12v25, c12v26(c12v27))
+          c12v12 = 0
+          c12v20 = false
+        else
           __renovice_local_0 = _T.moverState
           if __renovice_local_0 == "FORWARD" then
             __renovice_local_0 = Sleep
             c12v25 = 0
             __renovice_local_0(c12v25)
           end
-        until true
-      until true
+        end
+      end
       __renovice_local_0 = _T.shouldPlayNightmareHackDoor
       if __renovice_local_0 then
         __renovice_local_0 = v10
@@ -2600,10 +2214,7 @@
     c14v7 = c14v7:IsNightmareMode()
     while true do
       c14v8 = _T.retrievalComplete
-      if c14v8 then break end
-      c14v8 = IsNull
-      c14v8 = c14v8(c14v5)
-      if c14v8 then break end
+      if (c14v8 or IsNull(c14v5)) then break end
       c14v8 = IsNull
       c14v8 = c14v8(c14v2)
       if not c14v8 then
@@ -2612,44 +2223,27 @@
         c14v10 = c14v2:DamageControl()
         c14v10 = c14v10:GetShield()
         c14v11 = 0
-        if c14v10 <= c14v11 then
-          c14v10 = Distance
-          c14v10 = c14v10(c14v8, c14v9)
-          c14v11 = retrievalPushRadius
-          if c14v10 < c14v11 then
-            c14v10 = Sleep
-            c14v11 = 0
-            c14v10(c14v11)
-          end
+        if (c14v10 <= c14v11 and Distance(c14v8, c14v9) < retrievalPushRadius) then
+          c14v10 = Sleep
+          c14v11 = 0
+          c14v10(c14v11)
         end
       else
         c14v8 = gRegion
         c14v2 = c14v8:GetLocalPlayerAvatar()
       end
-      if c14v7 then
-        c14v8 = IsNull
-        c14v8 = c14v8(c14v5)
-        if not c14v8 then
-          c14v8 = #c14v4
-          c14v9 = 0
-          if c14v9 < c14v8 then
-            c14v8 = v36
-            c14v8 = c14v8(c14v4, c14v5:GetPosition())
-            c14v9 = c14v8:IsEnabled()
-            if not c14v9 then
-              c14v9 = c14v8:DistanceToEntity(c14v5)
-              c14v10 = 30
-              if c14v9 < c14v10 then
-                c14v9 = _T
-                c14v10 = true
-                c14v9.shouldPlayNightmareHackDoor = c14v10
-                c14v8:Enable()
-                c14v9 = v6
-                c14v9 = c14v9.RemoveByElement
-                c14v9(c14v4, c14v8)
-              end
-            end
-          end
+      if ((c14v7 and not IsNull(c14v5)) and (#c14v4) > 0) then
+        c14v8 = v36
+        c14v8 = c14v8(c14v4, c14v5:GetPosition())
+        c14v9 = c14v8:IsEnabled()
+        if (not c14v9 and c14v8:DistanceToEntity(c14v5) < 30) then
+          c14v9 = _T
+          c14v10 = true
+          c14v9.shouldPlayNightmareHackDoor = c14v10
+          c14v8:Enable()
+          c14v9 = v6
+          c14v9 = c14v9.RemoveByElement
+          c14v9(c14v4, c14v8)
         end
       end
       c14v8 = Name__f3c503f8
@@ -2666,29 +2260,21 @@
     end
     c14v8 = IsNull
     c14v8 = c14v8(c14v5)
-    if c14v8 then
-      c14v8 = _T.retrievalComplete
-      if not c14v8 then
-        c14v8 = gGameRules
-        c14v8 = c14v8:GetMissionType()
-        c14v9 = 18
-        if c14v8 ~= c14v9 then
-          c14v8 = gRegion
-          c14v10 = coreRumbleSound
-          c14v11 = Vector
-          c14v11 = c14v11()
-          c14v12 = false
-          c14v8:PlaySound(c14v10, c14v11, c14v12)
-          c14v8 = v9
-          c14v8 = c14v8.AvatarFade
-          c14v10 = 0
-          c14v11 = -1
-          c14v12 = 4.5
-          c14v13 = 0
-          c14v14 = 6
-          c14v8(c14v2, c14v10, c14v11, c14v12, c14v13, c14v14)
-        end
-      end
+    if ((c14v8 and not _T.retrievalComplete) and gGameRules:GetMissionType() ~= 18) then
+      c14v8 = gRegion
+      c14v10 = coreRumbleSound
+      c14v11 = Vector
+      c14v11 = c14v11()
+      c14v12 = false
+      c14v8:PlaySound(c14v10, c14v11, c14v12)
+      c14v8 = v9
+      c14v8 = c14v8.AvatarFade
+      c14v10 = 0
+      c14v11 = -1
+      c14v12 = 4.5
+      c14v13 = 0
+      c14v14 = 6
+      c14v8(c14v2, c14v10, c14v11, c14v12, c14v13, c14v14)
     end
     c14v8 = IsNull
     c14v8 = c14v8(c14v3)
@@ -2797,29 +2383,11 @@
   Mine = v40
   v40 = function(c18v0)
     local c18v1, c18v2
-    local __renovice_state_0 = 0
     c18v2 = _T.gTestingRaidPerf
     c18v1 = IsNull
     c18v1 = c18v1(c18v2)
-    if c18v1 then
-      __renovice_state_0 = 2
-    else
-      __renovice_state_0 = 1
-    end
-    if __renovice_state_0 == 1 then
-      c18v1 = _T.gTestingRaidPerf
-      if c18v1 then
-        __renovice_state_0 = 3
-      else
-        __renovice_state_0 = 2
-      end
-    end
-    if __renovice_state_0 == 2 then
+    if (c18v1 or not _T.gTestingRaidPerf) then
       _T.gHitTrap = c18v0
-      __renovice_state_0 = 3
-    end
-    if __renovice_state_0 == 3 then
-      do return end
     end
     do return end
   end

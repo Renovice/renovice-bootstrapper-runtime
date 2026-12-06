@@ -1,7 +1,9 @@
+warning: in the working copy of 'OpenWF/helpers/load_metadata_patches.pluto', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'owf_config.cpp', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'owf_config.hpp', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'owf_structs.hpp', CRLF will be replaced by LF the next time Git touches it
 OpenWF/bgscript.pluto -> OpenWF/bgscript.pluto
 OpenWF/bootstrapper-manual.html -> OpenWF/Reference Manual.html
-OpenWF/Download Latest DLL.ps1 -> OpenWF/Download Latest DLL.ps1 [unchanged]
-OpenWF/Download Latest DLL.sh -> OpenWF/Download Latest DLL.sh [unchanged]
 OpenWF/favicon.png -> OpenWF/favicon.png [unchanged]
 OpenWF/hash_to_code_version.json -> OpenWF/hash_to_code_version.json [minified]
 OpenWF/Hotkeys.json -> OpenWF/Hotkeys.json
@@ -48,6 +50,8 @@ OpenWF/vv/off/luau_GlobalState_panic_func.json -> OpenWF/vv/off/luau_GlobalState
 OpenWF/vv/sig/check_string_substitutions.json -> OpenWF/vv/sig/check_string_substitutions.json [minified]
 OpenWF/vv/sig/Curl_ossl_verifyhost.json -> OpenWF/vv/sig/Curl_ossl_verifyhost.json [minified]
 OpenWF/vv/sig/irc_send_raw.json -> OpenWF/vv/sig/irc_send_raw.json [minified]
+OpenWF/vv/sig/settings_decrypt.json -> OpenWF/vv/sig/settings_decrypt.json [minified] [unchanged]
+OpenWF/vv/sig/settings_loader_null_byte_check.json -> OpenWF/vv/sig/settings_loader_null_byte_check.json [minified] [unchanged]
 OpenWF/vv/sig/ssl_verify_internal_caller.json -> OpenWF/vv/sig/ssl_verify_internal_caller.json [minified]
 OpenWF/vv/sig/verify_worldstate_integrity.json -> OpenWF/vv/sig/verify_worldstate_integrity.json [minified]
 modules/owf-translations/bootstrapper-core/de.cat.txt -> OpenWF/translations/core/de.cat.txt
