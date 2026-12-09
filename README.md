@@ -19,7 +19,7 @@ From a PowerShell prompt in this repository:
 ```powershell
 .\RENOVICE_MIGRATION\verify_manifest.ps1
 .\RENOVICE_MIGRATION\verify_dependencies.ps1
-.\RENOVICE_TOOLCHAIN\build_private.ps1
+.\RENOVICE_TOOLCHAIN\build_private.exe
 ```
 
 The private build runs the deterministic addon, callback, damage, diagnostics,

@@ -324,7 +324,33 @@ int main(int argc, char** argv)
 	exact("inject setfield", renovice::injection::signature_setfield);
 	exact("inject checkstack", renovice::injection::signature_checkstack);
 	exact("U43 native stack GC barrier", renovice::injection::signature_gc_barrierback_u43);
-	exact("native lua_pushvalue", u45 ? renovice::injection::signature_lua_pushvalue_u45 : renovice::injection::signature_lua_pushvalue_u43);
+	{
+		const char* const pv_sig = u45
+			? renovice::injection::signature_lua_pushvalue_u45
+			: renovice::injection::signature_lua_pushvalue_u43;
+		const auto pv_hits = scan(data, parse_pattern(pv_sig));
+		bool pv_body_ok = pv_hits.size() == 1;
+		if (pv_body_ok)
+		{
+			const std::size_t start = pv_hits.front();
+			const std::size_t end = (start + 0x140 <= data.size()) ? (start + 0x140) : data.size();
+			const std::vector<std::uint8_t> window(
+				data.begin() + static_cast<std::ptrdiff_t>(start),
+				data.begin() + static_cast<std::ptrdiff_t>(end));
+			// Guard against prologue collision with lua_insert (backward slot shift: sub rcx, 10h).
+			const bool has_insert_shift = !scan(window, parse_pattern("48 83 E9 10")).empty();
+			const bool has_push_tail = !u45 || !scan(window, parse_pattern("0F 11 01 49 83 02 10")).empty();
+			pv_body_ok = !has_insert_shift && has_push_tail;
+		}
+		std::cout << (pv_body_ok ? "PASS" : "FAIL")
+			<< "\tnative lua_pushvalue\tmatches=" << pv_hits.size();
+		if (!pv_hits.empty())
+		{
+			std::cout << " first_raw=0x" << std::hex << pv_hits.front() << std::dec;
+		}
+		std::cout << " body_ok=" << (pv_body_ok ? 1 : 0) << '\n';
+		pass &= pv_body_ok;
+	}
 	exact("inject game allocator", renovice::injection::signature_game_allocator);
 	exact("inject protected call", u45 ? renovice::injection::signature_protected_call_u45 : renovice::injection::signature_protected_call);
 	exact("inject Luau VM execute", u45 ? renovice::injection::signature_vm_execute_u45 : renovice::injection::signature_vm_execute);

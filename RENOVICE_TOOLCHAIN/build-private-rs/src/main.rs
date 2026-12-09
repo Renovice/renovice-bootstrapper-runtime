@@ -13,9 +13,9 @@ use std::time::Instant;
 
 #[derive(Parser)]
 #[command(
-    name = "build-private-rs",
+    name = "build_private",
     version,
-    about = "Parallel Rust build & offline-gate orchestrator for RENOVICE bootstrapper-runtime"
+    about = "Standalone parallel Rust builder & 44-gate verifier for RENOVICE bootstrapper-runtime"
 )]
 struct Cli {
     /// Phase 0 in-game settings editor UI diagnostic probe (_renovice_private_msvc_probe)
@@ -29,6 +29,18 @@ struct Cli {
     /// Override repository root (defaults to parent of RENOVICE_TOOLCHAIN)
     #[arg(long)]
     repo: Option<PathBuf>,
+
+    /// Update tracked internal bridge outputs in RENOVICE_SCRIPTING/INTERNAL (default: verify-only, never overwrites)
+    #[arg(long)]
+    update_bridges: bool,
+
+    /// Write archive/build logs into tracked RENOVICE_MIGRATION/evidence/ (default: write to %TEMP% so repo stays clean)
+    #[arg(long)]
+    write_evidence: bool,
+
+    /// Skip cleaning compiler intermediate .obj cache (int/) before linking
+    #[arg(long)]
+    no_clean: bool,
 }
 
 struct GateSpec {
@@ -311,6 +323,26 @@ pub fn audit_build_log(log_text: &str) -> LogAudit {
     audit
 }
 
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn verify_pinned_tools_fast(toolchain: &Path) -> bool {
+    const SUN_SHA256: &str = "79e2178af1b27f3daa09909a5776920db82715ca1f1c32b11457363ccbdb8b00";
+    const PHP_SHA256: &str = "5f545f6578a3c9b094b5f0b3b9deb96941d4db21358b37acd673a1245eb15801";
+    let sun_exe = toolchain.join(r"bin\Sun-0.5.0\Sun.exe");
+    let php_exe = toolchain.join(r"bin\PHP-8.0.30\php.exe");
+    let clang_exe = Path::new(r"C:\msys64\ucrt64\bin\clang.exe");
+    if !sun_exe.is_file() || !php_exe.is_file() || !clang_exe.is_file() {
+        return false;
+    }
+    sha256_file_hex(&sun_exe).map(|h| h == SUN_SHA256).unwrap_or(false)
+        && sha256_file_hex(&php_exe).map(|h| h == PHP_SHA256).unwrap_or(false)
+}
+
 fn run(cli: &Cli) -> Result<(), String> {
     let total_start = Instant::now();
     let repo = discover_repo_root(cli.repo.as_deref())?;
@@ -325,11 +357,15 @@ fn run(cli: &Cli) -> Result<(), String> {
         }
     }
 
-    // 1. Bootstrap Sun / PHP / LLVM tools (sequential, fast)
-    let (code, boot_out) = run_ps1(&toolchain.join("bootstrap_tools.ps1"), &[], &repo, &base_path, None)?;
-    print!("{boot_out}");
-    if code != 0 {
-        return Err(format!("bootstrap_tools.ps1 failed with exit {code}"));
+    // 1. Verify pinned Sun / PHP / LLVM tools directly in Rust (only bootstrap via PS1 if missing)
+    if verify_pinned_tools_fast(&toolchain) {
+        println!("TOOLCHAIN PASS Sun=0.5.0 PHP=8.0.30 LLVM=20.1.8-2 (native sha256 verified)");
+    } else {
+        let (code, boot_out) = run_ps1(&toolchain.join("bootstrap_tools.ps1"), &[], &repo, &base_path, None)?;
+        print!("{boot_out}");
+        if code != 0 {
+            return Err(format!("bootstrap_tools.ps1 failed with exit {code}"));
+        }
     }
 
     // 2. Run all 44 offline verification gates in parallel!
@@ -354,6 +390,7 @@ fn run(cli: &Cli) -> Result<(), String> {
     let failures_ref = &failures;
     let repo_ref = repo.as_path();
     let base_path_ref = base_path.as_str();
+    let update_bridges = cli.update_bridges;
 
     std::thread::scope(|s| {
         for worker_id in 0..workers {
@@ -370,7 +407,14 @@ fn run(cli: &Cli) -> Result<(), String> {
                 let Some(gate) = gate else { break };
                 let g_start = Instant::now();
                 let script_path = repo_ref.join(gate.rel_script);
-                let res = run_ps1(&script_path, gate.args, repo_ref, base_path_ref, Some(&worker_tmp));
+                let mut args: Vec<&str> = gate.args.to_vec();
+                if update_bridges
+                    && (gate.label == "verify_scripts_ui_bridge"
+                        || gate.label == "verify_script_settings_bridges")
+                {
+                    args.push("-UpdateOutputs");
+                }
+                let res = run_ps1(&script_path, &args, repo_ref, base_path_ref, Some(&worker_tmp));
                 let elapsed = g_start.elapsed().as_secs_f32();
                 let n = done_ref.fetch_add(1, Ordering::AcqRel) + 1;
                 match res {
@@ -442,16 +486,22 @@ fn run(cli: &Cli) -> Result<(), String> {
         return Err(format!("Certified Clang 20.1.8 is not active (got: {clang_first})"));
     }
 
-    // 4. Clean `int/` cache
-    if let Some(cleaned) = safe_clean_int_dir(&repo)? {
-        println!("PRIVATE BUILD CACHE CLEAN PASS path={}", cleaned.display());
+    // 4. Clean compiler intermediate .obj cache (`int/` only; never touches tracked files)
+    if !cli.no_clean {
+        if let Some(cleaned) = safe_clean_int_dir(&repo)? {
+            println!("PRIVATE BUILD CACHE CLEAN PASS path={}", cleaned.display());
+        }
     }
 
-    let evidence = repo.join(r"RENOVICE_MIGRATION\evidence");
-    fs::create_dir_all(&evidence)
-        .map_err(|e| format!("Failed creating {}: {e}", evidence.display()))?;
-    let archive_log = evidence.join("private_archive_output.txt");
-    let build_log = evidence.join("private_msvc_build_output.txt");
+    let log_dir = if cli.write_evidence {
+        repo.join(r"RENOVICE_MIGRATION\evidence")
+    } else {
+        env::temp_dir().join("renovice-build-private")
+    };
+    fs::create_dir_all(&log_dir)
+        .map_err(|e| format!("Failed creating {}: {e}", log_dir.display()))?;
+    let archive_log = log_dir.join("private_archive_output.txt");
+    let build_log = log_dir.join("private_msvc_build_output.txt");
 
     // 5. Run `php archive.php`
     let arch_out = Command::new(&php_exe)

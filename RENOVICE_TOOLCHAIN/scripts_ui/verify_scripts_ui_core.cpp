@@ -129,8 +129,9 @@ int main(int argc, char** argv)
 		"incomplete semantic fingerprint rejected");
 	const auto* const layout_u441 = injection::pause_top_menu_layout(0xee5220bab21a9a8aull);
 	const auto* const layout_u4411 = injection::pause_top_menu_layout(0x9b533c41f2294d14ull);
-	check(layout_u441 != nullptr && layout_u4411 != nullptr,
-		"44.1.0 and 44.1.1 TopMenu layouts are registered");
+	const auto* const layout_u450 = injection::pause_top_menu_layout(0xd5f7c845e198f126ull);
+	check(layout_u441 != nullptr && layout_u4411 != nullptr && layout_u450 != nullptr,
+		"44.1.0, 44.1.1, and 45.0.0 TopMenu layouts are registered");
 	check(injection::pause_top_menu_layout(0x0123456789abcdefull) == nullptr
 		&& !injection::pause_top_menu_closure_contract(nullptr, 23, 59),
 		"unregistered TopMenu key fails closed");
@@ -138,9 +139,12 @@ int main(int argc, char** argv)
 		"44.1.0 Initialize and builder upvalue counts accepted");
 	check(injection::pause_top_menu_closure_contract(layout_u4411, 24, 59),
 		"44.1.1 Initialize and builder upvalue counts accepted");
+	check(injection::pause_top_menu_closure_contract(layout_u450, 24, 60),
+		"45.0.0 Initialize and builder upvalue counts accepted");
 	check(!injection::pause_top_menu_closure_contract(layout_u441, 24, 59)
-		&& !injection::pause_top_menu_closure_contract(layout_u4411, 23, 59),
-		"one build's Initialize shape is rejected under the other build's key");
+		&& !injection::pause_top_menu_closure_contract(layout_u4411, 23, 59)
+		&& !injection::pause_top_menu_closure_contract(layout_u450, 24, 59),
+		"one build's Initialize/builder shape is rejected under another build's key");
 	check(!injection::pause_top_menu_closure_contract(layout_u441, 22, 59),
 		"changed Initialize closure fails closed");
 	check(!injection::pause_top_menu_closure_contract(layout_u441, 23, 58),
@@ -148,7 +152,9 @@ int main(int argc, char** argv)
 	check(layout_u441->initialize_builder_upvalue == 14
 		&& layout_u441->builder_dispatch_upvalue == 58
 		&& layout_u4411->initialize_builder_upvalue == 15
-		&& layout_u4411->builder_dispatch_upvalue == 58,
+		&& layout_u4411->builder_dispatch_upvalue == 58
+		&& layout_u450->initialize_builder_upvalue == 15
+		&& layout_u450->builder_dispatch_upvalue == 59,
 		"pinned zero-based ownership slots are explicit per build");
 	check(injection::pause_menu_architecture_marker
 		== "TOPMENU_EXACT_ROOT_EVENT_DRIVEN_V27_TARGET_ENV_HOOKS",

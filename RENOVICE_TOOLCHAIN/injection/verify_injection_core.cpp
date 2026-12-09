@@ -267,9 +267,7 @@ int main(int argc, char** argv)
 		for (const auto& build : registered_builds)
 		{
 			const auto encode = [&](std::int32_t value, std::uintptr_t location) {
-				return std::rotr(std::bit_cast<std::uint32_t>(value)
-					^ static_cast<std::uint32_t>(location >> 3) ^ build.integer_codec.key,
-					build.integer_codec.rotate);
+				return encode_bits(std::bit_cast<std::uint32_t>(value), location, build.integer_codec);
 			};
 			const auto codec = build.integer_codec;
 			check(decode_integer(encode(1000,address),address,codec) == 1000
@@ -278,11 +276,20 @@ int main(int argc, char** argv)
 				&& decode_integer(encode(-47,address),address,codec) == -47,
 				"native integer getter records 133 damage and negative health without float reinterpretation or thresholds");
 			const float base = 500.5f;
-			const auto encoded_base = std::rotr(std::bit_cast<std::uint32_t>(base)
-				^ static_cast<std::uint32_t>(address >> 3) ^ build.float_codec.key, build.float_codec.rotate);
+			const auto encoded_base = encode_bits(std::bit_cast<std::uint32_t>(base), address, build.float_codec);
 			check(decode_float(encoded_base,address,build.float_codec) == base,
 				"native UpgradedValue decode preserves fractional damage input");
 		}
+		const auto* current_u45 = registration_for_digest(
+			"c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c");
+		check(current_u45 != nullptr
+				&& current_u45->integer_codec == FieldCodec{17, 0xd87ec5e0u, CodecKind::RorAddSubSar4}
+				&& current_u45->float_codec == FieldCodec{24, 0x8b5d1835u, CodecKind::RorXorSar3}
+				&& current_u45->layout.target_health_slot == 0x350
+				&& current_u45->layout.control_shield_slot == 0x2d0
+				&& current_u45->layout.control_overguard_slot == 0x340
+				&& current_u45->layout.packet_value == 0x70,
+			"45.0.0 registration carries its own codecs, slots, and packet_value offset");
 		const auto* current = registration_for_digest(
 			"0124f0b93516e60ae362c59090809de24a42551143a6adf84963bd2120ab7d33");
 		check(current != nullptr && current->integer_codec == FieldCodec{19, 0xac7e8740u}

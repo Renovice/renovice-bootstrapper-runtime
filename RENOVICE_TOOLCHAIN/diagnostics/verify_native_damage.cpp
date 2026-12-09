@@ -34,7 +34,9 @@ const BuildRegistration& build_named(std::string_view prefix) {
 const BuildRegistration* image_build = nullptr;
 struct Fields { std::uint32_t health, shield, overguard; };
 Fields fields_for(const BuildRegistration& build) {
-    return build.integer_codec.key == 0xc55198a3u ? Fields{0x50c, 0x1e34, 0x1e84} : Fields{0x50c, 0x1e54, 0x1ea4};
+    if (build.integer_codec.key == 0xc55198a3u) return Fields{0x50c, 0x1e34, 0x1e84};
+    if (build.integer_codec.key == 0xd87ec5e0u) return Fields{0x50c, 0x1f94, 0x1fe4};
+    return Fields{0x50c, 0x1e54, 0x1ea4};
 }
 void set_integer(std::uintptr_t address, std::int32_t value) {
     const auto encoded = encode_bits(std::bit_cast<std::uint32_t>(value), address, image_build->integer_codec);
@@ -130,6 +132,7 @@ int main(int argc, char** argv) {
         constexpr std::uintptr_t address = 0x21cf2593d5cull;
         const auto& u44 = build_named("44.0.2");
         const auto& u43 = build_named("43 ");
+        const auto& u45 = build_named("45.0.0");
         check(decode_integer(0xa5e76646u, address, u44.integer_codec) == 36816,
             "44.0.2 integer codec rol19/0xAC7E8740 decodes the known sample to 36816");
         check(decode_float(0x530eae73u, address, u44.float_codec) == 1234.5f,
@@ -139,6 +142,10 @@ int main(int argc, char** argv) {
                 && decode_bits(0x12345678u, address, u44.integer_codec) == 0x81f53149u
                 && decode_bits(0x12345678u, address, u44.float_codec) == 0xb48cd275u,
             "registered codecs reproduce the independent known-answer bits");
+        check(decode_integer(encode_bits(36816u, address, u45.integer_codec), address, u45.integer_codec) == 36816
+                && decode_float(encode_bits(std::bit_cast<std::uint32_t>(1234.5f), address, u45.float_codec), address, u45.float_codec) == 1234.5f
+                && decode_integer(0xa5e76646u, address, u45.integer_codec) != 36816,
+            "45.0.0 integer/float codecs roundtrip cleanly and reject stale U44 samples");
         check(decode_float(0x530eae73u, address, u43.float_codec) != 1234.5f,
             "the stale U43 float codec does not decode a 44.0.2 value (the reported garbage)");
     }

@@ -23,10 +23,20 @@
 #include <string_view>
 
 namespace renovice::engine_damage {
-// stored = encoded 32-bit field; value bits = rotl(stored, rotate) ^ (address >> 3) ^ key.
+// Codec variants across builds:
+// - RolXorSar3    (U43/U44): rotl(stored, rotate) ^ (address >> 3) ^ key
+// - RorXorSar3    (U45 float): rotr(stored, rotate) ^ (address >> 3) ^ key
+// - RorAddSubSar4 (U45 int): rotr(stored, rotate) + (key - (address >> 4))
+enum class CodecKind : std::uint8_t {
+    RolXorSar3 = 0,
+    RorXorSar3 = 1,
+    RorAddSubSar4 = 2,
+};
+
 struct FieldCodec {
     std::uint8_t rotate = 0;
     std::uint32_t key = 0;
+    CodecKind kind = CodecKind::RolXorSar3;
     constexpr bool operator==(const FieldCodec&) const = default;
 };
 
@@ -56,7 +66,7 @@ struct BuildRegistration {
     Layout layout;
 };
 
-inline constexpr std::array<BuildRegistration, 9> registered_builds{{
+inline constexpr std::array<BuildRegistration, 10> registered_builds{{
     {
         "43 2026.08.19.11.06",
         {"cca46d604a498cd95f0d28e3e8f3eee8833f5d362666a8e5c820c535f7c2af93", ""},
@@ -266,6 +276,29 @@ inline constexpr std::array<BuildRegistration, 9> registered_builds{{
             0x20,
         },
     },
+    {
+        "45.0.0 2026.12.08.23.26",
+        {"c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c", ""},
+        {0xc61a00, 0xa0c960, 0xa40160},
+        0x53b600,
+        {17, 0xd87ec5e0, CodecKind::RorAddSubSar4},
+        {24, 0x8b5d1835, CodecKind::RorXorSar3},
+        {
+            0x28,
+            0x350,
+            0x2d0,
+            0x340,
+            0x00,
+            0x70,
+            0x0c,
+            0x14,
+            0x20,
+            0x24,
+            0x30,
+            0x10,
+            0x20,
+        },
+    },
 }};
 
 inline const BuildRegistration* registration_for_digest(std::string_view digest) noexcept {
@@ -278,24 +311,43 @@ inline const BuildRegistration* registration_for_digest(std::string_view digest)
 
 inline constexpr std::size_t damage_fraction_count = 20;
 
-// Exact accessor instruction shape:
+// Exact accessor instruction shapes:
+// - RolXorSar3 (24 bytes, U43/U44):
 //   add rcx, imm32 ; mov eax,[rcx] ; rol eax,R ; sar rcx,3 ; xor eax,ecx ; xor eax,KEY ; ret
-// The imm32 (field offset) is bytes 3..6; everything else is fixed by the codec.
-inline constexpr std::size_t integer_accessor_size = 24;
+// - RorAddSubSar4 (26 bytes, U45):
+//   lea rdx,[rcx+imm32] ; mov ecx,KEY ; mov eax,[rdx] ; sar rdx,4 ; sub ecx,edx ; ror eax,R ; add eax,ecx ; ret
+// The imm32 (field offset) is bytes 3..6 in both shapes.
+inline constexpr std::size_t integer_accessor_size_u43 = 24;
+inline constexpr std::size_t integer_accessor_size_u45 = 26;
+inline constexpr std::size_t integer_accessor_size = integer_accessor_size_u45;
+inline constexpr std::size_t integer_accessor_size_for(FieldCodec codec) noexcept {
+    return codec.kind == CodecKind::RorAddSubSar4 ? integer_accessor_size_u45 : integer_accessor_size_u43;
+}
 inline constexpr std::array<std::uint8_t, integer_accessor_size> integer_accessor_bytes(
     FieldCodec codec, std::uint32_t field_offset) noexcept {
+    if (codec.kind == CodecKind::RorAddSubSar4) {
+        return {0x48, 0x8d, 0x91,
+            static_cast<std::uint8_t>(field_offset), static_cast<std::uint8_t>(field_offset >> 8),
+            static_cast<std::uint8_t>(field_offset >> 16), static_cast<std::uint8_t>(field_offset >> 24),
+            0xb9,
+            static_cast<std::uint8_t>(codec.key), static_cast<std::uint8_t>(codec.key >> 8),
+            static_cast<std::uint8_t>(codec.key >> 16), static_cast<std::uint8_t>(codec.key >> 24),
+            0x8b, 0x02, 0x48, 0xc1, 0xfa, 0x04, 0x2b, 0xca, 0xc1, 0xc8, codec.rotate, 0x03, 0xc1, 0xc3};
+    }
     return {0x48, 0x81, 0xc1,
         static_cast<std::uint8_t>(field_offset), static_cast<std::uint8_t>(field_offset >> 8),
         static_cast<std::uint8_t>(field_offset >> 16), static_cast<std::uint8_t>(field_offset >> 24),
         0x8b, 0x01, 0xc1, 0xc0, codec.rotate, 0x48, 0xc1, 0xf9, 0x03, 0x33, 0xc1, 0x35,
         static_cast<std::uint8_t>(codec.key), static_cast<std::uint8_t>(codec.key >> 8),
-        static_cast<std::uint8_t>(codec.key >> 16), static_cast<std::uint8_t>(codec.key >> 24), 0xc3};
+        static_cast<std::uint8_t>(codec.key >> 16), static_cast<std::uint8_t>(codec.key >> 24), 0xc3,
+        0xcc, 0xcc};
 }
 // Accessor match ignoring the field-offset immediate. Returns the offset on match.
 inline bool match_integer_accessor(const std::uint8_t* code, FieldCodec codec,
     std::uint32_t& field_offset) noexcept {
     const auto expected = integer_accessor_bytes(codec, 0);
-    for (std::size_t i = 0; i < integer_accessor_size; ++i) {
+    const auto len = integer_accessor_size_for(codec);
+    for (std::size_t i = 0; i < len; ++i) {
         if (i >= 3 && i < 7) continue;
         if (code[i] != expected[i]) return false;
     }
@@ -304,16 +356,18 @@ inline bool match_integer_accessor(const std::uint8_t* code, FieldCodec codec,
     return true;
 }
 
-// Exact prefix of the UpgradedValue evaluator (identical shape in 43, 44.0.0, 44.0.2):
+// Exact prefix of the UpgradedValue evaluator (identical shape in 43, 44, and 45,
+// with rol ecx,R (c1 c1 R) in U43/U44 vs ror ecx,R (c1 c9 R) in U45):
 //   movzx r8d,byte[rcx+flags] ; mov rdx,rcx ; test r8b,OVR ; je +6 ; movss xmm0,[rcx+override] ; ret
 //   movss xmm1,[rcx+0x1c] ; test r8b,CACHED ; je +0x0c ; movss xmm0,[rcx+cached] ; addss xmm0,[rcx+add]
-//   jmp +0x1f ; lea rax,[rcx+enc] ; mov ecx,[rcx+enc] ; rol ecx,R ; sar rax,3 ; xor ecx,eax ; xor ecx,KEY
+//   jmp +0x1f ; lea rax,[rcx+enc] ; mov ecx,[rcx+enc] ; rol/ror ecx,R ; sar rax,3 ; xor ecx,eax ; xor ecx,KEY
 //   movd xmm0,ecx ; addss xmm0,[rdx+add]
 // Every displacement comes from the registered layout (disp8), every constant from the codec.
 inline constexpr std::size_t value_evaluator_size = 74;
 inline constexpr std::array<std::uint8_t, value_evaluator_size> value_evaluator_bytes(
     FieldCodec codec, const Layout& l) noexcept {
     const auto b = [](std::uint32_t v) { return static_cast<std::uint8_t>(v); };
+    const std::uint8_t rot_op = codec.kind == CodecKind::RorXorSar3 ? 0xc9 : 0xc1;
     return {0x44, 0x0f, 0xb6, 0x41, b(l.value_flags), 0x48, 0x8b, 0xd1,
         0x41, 0xf6, 0xc0, l.value_override_flag, 0x74, 0x06,
         0xf3, 0x0f, 0x10, 0x41, b(l.value_override), 0xc3,
@@ -324,7 +378,7 @@ inline constexpr std::array<std::uint8_t, value_evaluator_size> value_evaluator_
         0xeb, 0x1f,
         0x48, 0x8d, 0x41, b(l.value_encoded),
         0x8b, 0x49, b(l.value_encoded),
-        0xc1, 0xc1, codec.rotate,
+        0xc1, rot_op, codec.rotate,
         0x48, 0xc1, 0xf8, 0x03,
         0x33, 0xc8,
         0x81, 0xf1, b(codec.key), b(codec.key >> 8), b(codec.key >> 16), b(codec.key >> 24),
@@ -342,8 +396,11 @@ inline std::size_t count_integer_accessors(const std::uint8_t* image, std::size_
     FieldCodec codec, std::size_t limit = SIZE_MAX) noexcept {
     std::size_t count = 0;
     std::uint32_t ignored = 0;
-    for (std::size_t i = 0; i + integer_accessor_size <= size && count < limit; ++i)
-        if (image[i] == 0x48 && image[i + 1] == 0x81 && image[i + 2] == 0xc1
+    const auto len = integer_accessor_size_for(codec);
+    const std::uint8_t b1 = codec.kind == CodecKind::RorAddSubSar4 ? 0x8d : 0x81;
+    const std::uint8_t b2 = codec.kind == CodecKind::RorAddSubSar4 ? 0x91 : 0xc1;
+    for (std::size_t i = 0; i + len <= size && count < limit; ++i)
+        if (image[i] == 0x48 && image[i + 1] == b1 && image[i + 2] == b2
             && match_integer_accessor(image + i, codec, ignored)) ++count;
     return count;
 }

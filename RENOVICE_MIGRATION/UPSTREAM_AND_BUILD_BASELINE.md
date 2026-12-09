@@ -108,7 +108,7 @@ From the repository root:
 ```powershell
 powershell -ExecutionPolicy Bypass -File RENOVICE_TOOLCHAIN\bootstrap_tools.ps1 -InstallLlvm
 powershell -ExecutionPolicy Bypass -File RENOVICE_MIGRATION\verify_dependencies.ps1
-powershell -ExecutionPolicy Bypass -File RENOVICE_TOOLCHAIN\build_private.ps1
+.\RENOVICE_TOOLCHAIN\build_private.exe
 ```
 
 The build script does not copy or deploy the resulting DLL.

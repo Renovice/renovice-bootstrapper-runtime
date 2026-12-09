@@ -96,13 +96,13 @@ foreach ($relative in @('modules\Soup\soup\soup.lib', 'modules\Pluto\src\Pluto.l
 $tracked = @((Invoke-Native { git -C $Repo ls-files -- 'OpenWF/cert' 'modules/Soup/soup/soup.lib' 'modules/Pluto/src/Pluto.lib' }).Output | Where-Object { $_ })
 if ($tracked.Count -ne 0) { throw "NATIVE UPDATE BUILD FAIL: an untracked build input is tracked: $($tracked -join ', ')" }
 
-# 4. Build (unchanged build_private.ps1: every gate, then the private MSVC build).
-$buildScript = Join-Path $Repo 'RENOVICE_TOOLCHAIN\build_private.ps1'
+# 4. Build (standalone Rust build_private.exe: every gate, then the private MSVC build).
+$buildExe = Join-Path $Repo 'RENOVICE_TOOLCHAIN\build_private.exe'
 $saved = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $buildScript 2>&1 | ForEach-Object { $_.ToString() } }
+try { & $buildExe --repo $Repo 2>&1 | ForEach-Object { $_.ToString() } }
 finally { $ErrorActionPreference = $saved }
-if ($LASTEXITCODE -ne 0) { throw "NATIVE UPDATE BUILD FAIL: build_private.ps1 exit $LASTEXITCODE" }
+if ($LASTEXITCODE -ne 0) { throw "NATIVE UPDATE BUILD FAIL: build_private.exe exit $LASTEXITCODE" }
 
 # 5. Stage the DLL and the matching Hotfix.owf.
 $dll = Join-Path $Repo 'wtsapi32.dll'

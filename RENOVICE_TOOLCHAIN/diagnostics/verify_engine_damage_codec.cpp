@@ -84,7 +84,7 @@ Mapped map_image(const std::vector<std::uint8_t>& file) {
 bool accessor_at(const Mapped& m, std::uint64_t va, FieldCodec codec, std::uint32_t& field) {
     if (!m.code(va)) return false;
     const auto rva = static_cast<std::size_t>(va - m.image_base);
-    return rva + integer_accessor_size <= m.image.size() && match_integer_accessor(m.image.data() + rva, codec, field);
+    return rva + integer_accessor_size_for(codec) <= m.image.size() && match_integer_accessor(m.image.data() + rva, codec, field);
 }
 
 std::size_t occurrences(const Mapped& m, std::uint32_t key) {

@@ -58,7 +58,7 @@ powershell -ExecutionPolicy Bypass -File RENOVICE_MIGRATION\verify_dependencies.
 Build the private baseline without deploying it with:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File RENOVICE_TOOLCHAIN\build_private.ps1
+.\RENOVICE_TOOLCHAIN\build_private.exe
 ```
 
 Verify the exact supported U43 client, its native lookups, and all critical

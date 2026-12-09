@@ -111,7 +111,7 @@ Then run:
 ```powershell
 RENOVICE_MIGRATION\verify_dependencies.ps1
 RENOVICE_MIGRATION\verify_manifest.ps1
-RENOVICE_TOOLCHAIN\build_private.ps1
+RENOVICE_TOOLCHAIN\build_private.exe
 ```
 
 Current result: the Amir's Shockwave reference passes all 32 executable checks;

@@ -274,6 +274,10 @@ constexpr std::array<const char*, 3> patterns{
     "40 55 41 54 41 56 48 8D AC 24 B0 FC FF FF 48 81 EC 50 04 00 00 48 8B 05 ? ? ? ? 48 33 C4",
     "40 55 56 57 48 8D AC 24 90 FC FF FF 48 81 EC 70 04 00 00 48 8B 05 ? ? ? ? 48 33 C4",
     "40 53 48 81 EC E0 02 00 00 48 8B 05 ? ? ? ? 48 33 C4 48 89 84 24 D0 02 00 00 48 8B D9 48 8D 4C 24 20 E8 ? ? ? ? 48 8B 03"};
+constexpr std::array<const char*, 3> patterns_u45{
+    "40 55 41 54 41 55 48 8D AC 24 60 FC FF FF 48 81 EC A0 04 00 00 48 8B 05 ? ? ? ? 48 33 C4",
+    "40 55 41 54 41 57 48 8D AC 24 60 FC FF FF 48 81 EC A0 04 00 00 48 8B 05 ? ? ? ? 48 33 C4",
+    "40 53 48 81 EC 00 03 00 00 48 8B 05 ? ? ? ? 48 33 C4 48 89 84 24 F0 02 00 00 48 8B D9 48 8D 4C 24 20 E8 ? ? ? ? 48 8B 03"};
 #endif
 #if defined(RENOVICE_ENGINE_DAMAGE_TEST)
 CodecAdmission test_admission;
@@ -321,9 +325,10 @@ bool install() {
     const auto range = soup::Module(nullptr).range;
     std::array<void*, 3> targets{};
     const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
-    for (std::size_t i = 0; i < patterns.size(); ++i) {
+    const auto& active_patterns = build->label.starts_with("45.") ? patterns_u45 : patterns;
+    for (std::size_t i = 0; i < active_patterns.size(); ++i) {
         soup::Pointer hits[2]{};
-        if (range.scanWithMultipleResults(soup::Pattern(patterns[i]), hits) != 1) return false;
+        if (range.scanWithMultipleResults(soup::Pattern(active_patterns[i]), hits) != 1) return false;
         targets[i] = hits[0].as<void*>();
         if (reinterpret_cast<std::uintptr_t>(targets[i]) - base != registered_rvas[i]) return false;
     }

@@ -1,3 +1,7 @@
+param(
+    [switch]$UpdateOutputs
+)
+
 # Offline gate for the optional internal settings bridges (2026-09-30).
 #
 # - ScriptSettingsBridgeV1.luau (SCRIPT SETTINGS editor, shipped with the main DLL)
@@ -120,8 +124,15 @@ foreach ($bridge in $bridges) {
 
     $shortSource = Copy-GateInput $source $scratch
     $shortOutput = Join-Path $scratch $bridge.Output
-    & $derecomp recompile-u44 $shortSource $shortOutput
-    if ($LASTEXITCODE -ne 0) { throw "SCRIPT SETTINGS BRIDGE GATE FAIL: U44 compile failed: $($bridge.Source)" }
+    $nameMap = Join-Path $toolchain "profiles\u45\u44-to-u45-name-map.tsv"
+    $compileSource = $shortSource
+    if ($bridge.ContainsKey('RawHashU44') -and $bridge.RawHashU44) {
+        $compileSource = Join-Path $scratch ($bridge.Source + '.u45.luau')
+        $stripped = [regex]::Replace($text, '(?m)^--\s*RENOVICE_NAME_HASH_SEED:.*\r?\n', '')
+        [IO.File]::WriteAllText($compileSource, $stripped)
+    }
+    & $derecomp recompile-u45 $compileSource $shortOutput $nameMap
+    if ($LASTEXITCODE -ne 0) { throw "SCRIPT SETTINGS BRIDGE GATE FAIL: U45 compile failed: $($bridge.Source)" }
     & $derecomp de-roundtrip $shortOutput
     if ($LASTEXITCODE -ne 0) { throw "SCRIPT SETTINGS BRIDGE GATE FAIL: byte-exact roundtrip failed: $($bridge.Output)" }
     if ($bridge.ContainsKey('RawHashU44') -and $bridge.RawHashU44) {
@@ -132,7 +143,18 @@ foreach ($bridge in $bridges) {
     $apiExit = $LASTEXITCODE
     $apiOutput | Write-Output
     Require ($apiExit -eq 0) "$($bridge.Source) passes the Warframe API contract check (0 violations)"
-    Copy-Item -LiteralPath $shortOutput -Destination $output -Force
+    if ($UpdateOutputs) {
+        Copy-Item -LiteralPath $shortOutput -Destination $output -Force
+    } else {
+        if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
+            throw "SCRIPT SETTINGS BRIDGE GATE FAIL: repo output missing (pass -UpdateOutputs to write): $output"
+        }
+        $expectedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $shortOutput).Hash
+        $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash
+        if ($expectedHash -ne $actualHash) {
+            throw "SCRIPT SETTINGS BRIDGE GATE FAIL: bytecode drift on $($bridge.Output) repo=$actualHash rebuilt=$expectedHash (pass -UpdateOutputs to update)"
+        }
+    }
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash
     $size = (Get-Item -LiteralPath $output).Length
     Write-Output "BRIDGE`t$($bridge.Output) bytes=$size sha256=$hash"
