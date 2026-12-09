@@ -434,10 +434,13 @@ InitialiseResult initialise(std::string_view exact_build, bool observe_undumps)
 	}
 
 	// Exact deployed undump prologue, with only the RIP displacement wildcarded.
-	// Verified unique on the certified June, July, and August U43 executables.
+	// Verified unique on certified U43, U44, and U45 (0x1931940) executables.
 	const soup::Pattern signature(
-		"40 53 55 56 57 41 55 41 56 41 57 48 81 EC F0 01 00 00 "
-		"48 8B 05 ? ? ? ? 48 33"
+		game_version >= GV(45, 0, 0)
+			? "40 53 55 56 57 41 54 41 55 41 56 48 81 EC 20 02 00 00 "
+			  "48 8B 05 ? ? ? ? 48 33 C4"
+			: "40 53 55 56 57 41 55 41 56 41 57 48 81 EC F0 01 00 00 "
+			  "48 8B 05 ? ? ? ? 48 33"
 	);
 	const soup::Module game(nullptr);
 	auto target = game.range.scan(signature).as<void*>();

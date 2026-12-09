@@ -21,6 +21,8 @@ inline constexpr char signature_name_key_builder[] =
 	"48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 49 8B F0 48 8B FA 48 8B D9 48 83 FA 01 77 ? CD 2C";
 inline constexpr char signature_getfield[] =
 	"48 89 5C 24 20 55 56 57 48 83 EC 40 48 8B 05 ? ? ? ? 48 33 C4 48 89 44 24 30 F6 41 01 04 49";
+inline constexpr char signature_getfield_u45[] =
+	"40 53 56 57 48 83 EC 40 48 8B 05 ? ? ? ? 48 33 C4 48 89 44 24 38 F6 41 01 04 49 8B F0 48 63 FA 48 8B D9 74 0C 4C 8D 41 68 48 8B D1 E8";
 inline constexpr char signature_setfield[] =
 	"48 89 5C 24 20 55 56 57 48 83 EC 40 48 8B 05 ? ? ? ? 48 33 C4 48 89 44 24 30 49 8B E8 48 8B";
 inline constexpr char signature_checkstack[] =
@@ -29,8 +31,12 @@ inline constexpr char signature_game_allocator[] =
 	"40 53 56 41 56 48 83 EC 20 8B DA 44 8B F2 41 83 E6 01 83 E3 02 48 83 3D";
 inline constexpr char signature_protected_call[] =
 	"48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 45 33 D2 41 8B F0 44 8B DA";
+inline constexpr char signature_protected_call_u45[] =
+	"48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 41 56 48 83 EC 40 44 8D 72 01 49 63 F1 41 8B E8 48 8B D9";
 inline constexpr char signature_vm_execute[] =
 	"40 55 41 56 48 8D AC 24 38 FF FF FF 48 81 EC C8 01 00 00 48 8B 05 ? ? ? ? 48 33 C4 48 89 45 38 48 8B 41 20 4C 8B F1 F6 40 24 04";
+inline constexpr char signature_vm_execute_u45[] =
+	"48 8B C4 48 89 58 10 48 89 70 18 48 89 78 20 55 41 54 41 55 41 56 41 57 48 8D 6C 24 80 48 81 EC 80 01 00 00 0F 29 70 C8 0F 29 78 B8 44 0F 29 40 A8 44 0F 29 48 98 48 8B 05 ? ? ? ? 48 33 C4";
 
 inline std::uintptr_t relative_jump_destination(
 	std::uintptr_t instruction,
@@ -206,7 +212,7 @@ inline const char* discover_multi_target_keys(
 )
 {
 	keys.clear();
-	if (body == nullptr || size < 3 || body[0] != 0x09 || body[1] != 0x03)
+	if (body == nullptr || size < 3 || (body[0] != 0x09 && body[0] != 0x0e) || body[1] != 0x03)
 		return "not-de-bytecode-container";
 	std::size_t offset = 2;
 	std::uint64_t count = 0;
@@ -1815,18 +1821,27 @@ struct DeLuaCallInstruction
 	std::uint8_t encoded_results_c = 0;
 };
 
+inline bool decode_de_lua_call_instruction_profile(
+	std::uint32_t raw,
+	DeLuaCallInstruction& decoded,
+	int profile
+) noexcept
+{
+	decoded = {};
+	if (renovice::bytecode::canonical_opcode_for_profile(static_cast<std::uint8_t>(raw), profile) != 0x54u) return false;
+	decoded.register_a = static_cast<std::uint8_t>(raw >> 8);
+	decoded.encoded_arguments_b = static_cast<std::uint8_t>(raw >> 16);
+	decoded.encoded_results_c = static_cast<std::uint8_t>(raw >> 24);
+	return true;
+}
+
 inline bool decode_de_lua_call_instruction(
 	std::uint32_t raw,
 	DeLuaCallInstruction& decoded,
 	bool u44 = false
 ) noexcept
 {
-	decoded = {};
-	if (renovice::bytecode::canonical_opcode(static_cast<std::uint8_t>(raw), u44) != 0x54u) return false;
-	decoded.register_a = static_cast<std::uint8_t>(raw >> 8);
-	decoded.encoded_arguments_b = static_cast<std::uint8_t>(raw >> 16);
-	decoded.encoded_results_c = static_cast<std::uint8_t>(raw >> 24);
-	return true;
+	return decode_de_lua_call_instruction_profile(raw, decoded, u44 ? 44 : 43);
 }
 
 struct DeLuaCallWindow
@@ -1836,7 +1851,7 @@ struct DeLuaCallWindow
 	std::size_t argument_count = 0;
 };
 
-inline bool resolve_de_lua_call_window(
+inline bool resolve_de_lua_call_window_profile(
 	std::uint32_t raw,
 	std::uintptr_t frame_base,
 	std::uintptr_t frame_limit,
@@ -1846,12 +1861,12 @@ inline bool resolve_de_lua_call_window(
 	std::size_t value_size,
 	std::size_t maximum_arguments,
 	DeLuaCallWindow& window,
-	bool u44 = false
+	int profile
 ) noexcept
 {
 	window = {};
 	DeLuaCallInstruction decoded;
-	if (!decode_de_lua_call_instruction(raw, decoded, u44)
+	if (!decode_de_lua_call_instruction_profile(raw, decoded, profile)
 		|| value_size == 0 || maximum_arguments == 0
 		|| stack_begin == 0 || stack_end <= stack_begin
 		|| frame_base < stack_begin || frame_base >= stack_end
@@ -1929,6 +1944,24 @@ inline bool resolve_de_lua_call_window(
 	return true;
 }
 
+inline bool resolve_de_lua_call_window(
+	std::uint32_t raw,
+	std::uintptr_t frame_base,
+	std::uintptr_t frame_limit,
+	std::uintptr_t live_top,
+	std::uintptr_t stack_begin,
+	std::uintptr_t stack_end,
+	std::size_t value_size,
+	std::size_t maximum_arguments,
+	DeLuaCallWindow& window,
+	bool u44 = false
+) noexcept
+{
+	return resolve_de_lua_call_window_profile(
+		raw, frame_base, frame_limit, live_top, stack_begin, stack_end,
+		value_size, maximum_arguments, window, u44 ? 44 : 43);
+}
+
 inline bool de_instruction_has_aux_word(std::uint8_t opcode) noexcept
 {
 	// U43 DE opcode widths, shared with the certified compiler's
@@ -1947,12 +1980,12 @@ inline bool de_instruction_has_aux_word(std::uint8_t opcode) noexcept
 	}
 }
 
-inline bool native_callsite_instruction_from_saved_pc(
+inline bool native_callsite_instruction_from_saved_pc_profile(
 	const std::uint32_t* code,
 	std::int32_t raw_word_count,
 	const std::uint32_t* saved_pc,
 	std::uint32_t& instruction,
-	bool u44 = false
+	int profile
 ) noexcept
 {
 	instruction = 0;
@@ -1975,7 +2008,7 @@ inline bool native_callsite_instruction_from_saved_pc(
 	{
 		if (raw_word == calling_word)
 		{
-			const auto opcode = renovice::bytecode::canonical_opcode(static_cast<std::uint8_t>(code[raw_word]), u44);
+			const auto opcode = renovice::bytecode::canonical_opcode_for_profile(static_cast<std::uint8_t>(code[raw_word]), profile);
 			// The catalog addresses the NAMECALL that names the native method.
 			// At native C-function entry savedpc points immediately after the
 			// following CALL, so map that pair back to the catalog instruction.
@@ -1988,7 +2021,7 @@ inline bool native_callsite_instruction_from_saved_pc(
 			return true;
 		}
 
-		const auto opcode = renovice::bytecode::canonical_opcode(static_cast<std::uint8_t>(code[raw_word]), u44);
+		const auto opcode = renovice::bytecode::canonical_opcode_for_profile(static_cast<std::uint8_t>(code[raw_word]), profile);
 		const std::uint32_t width = de_instruction_has_aux_word(opcode) ? 2u : 1u;
 		if (raw_word > static_cast<std::uint32_t>(raw_word_count) - width)
 			return false;
@@ -2000,6 +2033,18 @@ inline bool native_callsite_instruction_from_saved_pc(
 			return false; // savedpc resolved to an AUX word, not an instruction.
 	}
 	return false;
+}
+
+inline bool native_callsite_instruction_from_saved_pc(
+	const std::uint32_t* code,
+	std::int32_t raw_word_count,
+	const std::uint32_t* saved_pc,
+	std::uint32_t& instruction,
+	bool u44 = false
+) noexcept
+{
+	return native_callsite_instruction_from_saved_pc_profile(
+		code, raw_word_count, saved_pc, instruction, u44 ? 44 : 43);
 }
 
 inline bool target_addon_requires_native_damage_adapters(

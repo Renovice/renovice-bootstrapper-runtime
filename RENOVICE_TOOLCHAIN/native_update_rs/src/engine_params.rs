@@ -53,6 +53,8 @@ pub fn relocate(
     new_img: &Image,
     prev: &EngineParamsReg,
     rel: &Relocator,
+    expected_seed: Option<u32>,
+    family: u64,
 ) -> (Option<EngineParamsReg>, Vec<String>, Vec<String>, Vec<RangeResult>) {
     let mut ev = Vec::new();
     let mut fail = Vec::new();
@@ -79,7 +81,13 @@ pub fn relocate(
             continue;
         }
         let data = from_hex(&c.hex).unwrap();
-        let tokens: Vec<Option<u8>> = data.iter().map(|&b| Some(b)).collect();
+        let is_seed_fn = c.hex.starts_with("b8") && c.reason.contains("seed");
+        let mut tokens: Vec<Option<u8>> = data.iter().map(|&b| Some(b)).collect();
+        if is_seed_fn && expected_seed.is_some_and(|s| s != prev.seed) && tokens.len() >= 5 {
+            for t in &mut tokens[1..5] {
+                *t = None;
+            }
+        }
         let got = rel.locate(c.rva, &tokens, None, false);
         if let Some(nrva) = got.rva {
             located.insert(c.rva, nrva);
@@ -101,7 +109,13 @@ pub fn relocate(
 
     for r in results.values_mut() {
         if let Some(nrva) = r.new_rva {
-            let diffs = rel.strict(r.rva, nrva, r.length, Some(&located), false);
+            let is_seed_fn = r.reason.contains("seed") && expected_seed.is_some_and(|s| s != prev.seed);
+            let diffs = if is_seed_fn {
+                // Compare everything after the 5-byte `mov eax, seed` instruction strictly.
+                rel.strict(r.rva + 5, nrva + 5, r.length.saturating_sub(5), Some(&located), false)
+            } else {
+                rel.strict(r.rva, nrva, r.length, Some(&located), false)
+            };
             if !diffs.is_empty() {
                 r.status = "anchor-mismatch".to_string();
                 r.diffs = diffs;
@@ -253,10 +267,11 @@ pub fn relocate(
         .find(|c| c.hex.starts_with("b8") && c.reason.contains("seed"))
         .and_then(|c| located.get(&c.rva).copied());
     let seed = seed_range.map(|sr| new_img.u32(sr + 1));
-    if seed != Some(prev.seed) {
+    let want_seed = expected_seed.unwrap_or(prev.seed);
+    if seed != Some(want_seed) {
         fail.push(format!(
-            "name-hash seed {:?} != registered 0x{:x}",
-            seed, prev.seed
+            "name-hash seed {:?} != expected 0x{:x}",
+            seed, want_seed
         ));
     }
     if !fail.is_empty() {
@@ -275,12 +290,16 @@ pub fn relocate(
             }
         })
         .collect();
+    let mut layout = prev.layout.clone();
+    if family >= 45 && layout.len() > 12 {
+        layout[12] = 15; // U45 Proto GC tag
+    }
     let reg = EngineParamsReg {
         label: String::new(),
         digests: Vec::new(),
         push_value_rva: npv,
         seed: seed.unwrap(),
-        layout: prev.layout.clone(),
+        layout,
         checks: new_checks,
     };
     (Some(reg), ev, Vec::new(), ranges)

@@ -3367,61 +3367,68 @@ static soup::Pattern hash_to_pattern(uint32_t hash1, uint32_t hash2)
 
 static SOUP_FORCEINLINE void create_all_hooks()
 {
+	bool stack_bridge_ok = true;
 	if (!renovice::injection::initialise_game_vm_stack_bridge())
 	{
-		conout << "RENOVICE game VM stack bridge failed closed; OpenWF scripts cannot publish values safely." << std::endl;
-		return;
+		conout << "RENOVICE game VM stack bridge failed closed; custom DE Lua subsystems remain disabled while core OpenWF hooks continue." << std::endl;
+		stack_bridge_ok = false;
 	}
+	bool config_ok = true;
 	if (!renovice::config::initialise())
 	{
 		conout << "RENOVICE custom systems failed closed because configuration initialization failed." << std::endl;
-		return;
+		config_ok = false;
 	}
-	if (!renovice::script_control::initialise())
+	if (stack_bridge_ok && config_ok)
 	{
-		conout << "RENOVICE script control failed closed; custom Lua scripts will not be initialized." << std::endl;
-		return;
-	}
-	// ENGINE_PARAM_OVERRIDE (R16): the optional native parameter-writer hook
-	// is installed before the first package scan, which withholds the values
-	// it owns from their addon only when it is installed. Its failure is
-	// capability-local: those values stay on the addon's R10 Lua lane.
-	(void)renovice::engine_params::initialise();
-	// Optional folder packages are scanned once, before the Inject and
-	// replacement lanes that consume the same snapshot. A failure is local to
-	// packages: loose scripts load exactly as before.
-	if (!renovice::packages::initialise())
-	{
-		conout << "RENOVICE script packages failed closed; loose scripts are unaffected." << std::endl;
-	}
-	// REPLACEMENT_SETTINGS_V1: publish the committed replacement-member settings
-	// before any module can load (the accessor reads only committed snapshots).
-	renovice::replacement_settings::commit(renovice::packages::candidate(), "startup");
-	const auto swf_result = renovice::swf::initialise();
-	if (swf_result == renovice::swf::InitialiseResult::Failed)
-	{
-		conout << "RENOVICE SWF replacements failed closed; stock SWFs remain active." << std::endl;
-	}
-	if (!renovice::riven::initialise())
-	{
-		conout << "RENOVICE Riven lock failed closed; stock Riven UI remains active." << std::endl;
-	}
-	renovice::injection::set_safe_runtime_tick(
-		&drain_renovice_transactions_at_de_vm_return);
-	renovice::injection::set_safe_runtime_control_poll(
-		&poll_openwf_script_controls);
-	const auto injection_result = renovice::injection::initialise();
-	if (injection_result == renovice::injection::InitialiseResult::Failed)
-	{
-		conout << "RENOVICE additive injection failed closed; no Inject bytecode will execute." << std::endl;
-	}
-	const auto replacement_result = renovice::replacements::initialise(
-		std::string_view(build_version, 16),
-		injection_result == renovice::injection::InitialiseResult::Enabled
-	);
-	if (replacement_result == renovice::replacements::InitialiseResult::Failed)
-	{
-		conout << "RENOVICE Lua replacements were requested but could not be activated; the replacement subsystem remains disabled." << std::endl;
+		if (!renovice::script_control::initialise())
+		{
+			conout << "RENOVICE script control failed closed; custom Lua scripts will not be initialized." << std::endl;
+		}
+		else
+		{
+			// ENGINE_PARAM_OVERRIDE (R16): the optional native parameter-writer hook
+			// is installed before the first package scan, which withholds the values
+			// it owns from their addon only when it is installed. Its failure is
+			// capability-local: those values stay on the addon's R10 Lua lane.
+			(void)renovice::engine_params::initialise();
+			// Optional folder packages are scanned once, before the Inject and
+			// replacement lanes that consume the same snapshot. A failure is local to
+			// packages: loose scripts load exactly as before.
+			if (!renovice::packages::initialise())
+			{
+				conout << "RENOVICE script packages failed closed; loose scripts are unaffected." << std::endl;
+			}
+			// REPLACEMENT_SETTINGS_V1: publish the committed replacement-member settings
+			// before any module can load (the accessor reads only committed snapshots).
+			renovice::replacement_settings::commit(renovice::packages::candidate(), "startup");
+			const auto swf_result = renovice::swf::initialise();
+			if (swf_result == renovice::swf::InitialiseResult::Failed)
+			{
+				conout << "RENOVICE SWF replacements failed closed; stock SWFs remain active." << std::endl;
+			}
+			if (!renovice::riven::initialise())
+			{
+				conout << "RENOVICE Riven lock failed closed; stock Riven UI remains active." << std::endl;
+			}
+			renovice::injection::set_safe_runtime_tick(
+				&drain_renovice_transactions_at_de_vm_return);
+			renovice::injection::set_safe_runtime_control_poll(
+				&poll_openwf_script_controls);
+			const auto injection_result = renovice::injection::initialise();
+			if (injection_result == renovice::injection::InitialiseResult::Failed)
+			{
+				conout << "RENOVICE additive injection failed closed; no Inject bytecode will execute." << std::endl;
+			}
+			const auto replacement_result = renovice::replacements::initialise(
+				std::string_view(build_version, 16),
+				injection_result == renovice::injection::InitialiseResult::Enabled
+			);
+			if (replacement_result == renovice::replacements::InitialiseResult::Failed)
+			{
+				conout << "RENOVICE Lua replacements were requested but could not be activated; the replacement subsystem remains disabled." << std::endl;
+			}
+		}
 	}
 
 	if (have_scripting)
@@ -3561,7 +3568,13 @@ static SOUP_FORCEINLINE void create_all_hooks()
 	{
 		Pointer game_http_request_caller;
 		size_t offset;
-		if (game_version >= GV(19, 12, 0))
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("48 8D 53 18 E8 ? ? ? ? 33 C9 E8 ? ? ? ? 48 8D 8F 88 00 00 00");
+			game_http_request_caller = Module(nullptr).range.scan(sig_inst);
+			offset = 5;
+		}
+		else if (game_version >= GV(19, 12, 0))
 		{
 			SIG_INST("48 8D 53 18 E8 ? ? ? ? 48 8D 8B");
 			game_http_request_caller = Module(nullptr).range.scan(sig_inst);
@@ -3997,8 +4010,17 @@ static SOUP_FORCEINLINE void create_all_hooks()
 
 	if (game_version >= GV(37, 0, 0))
 	{
-		SIG_INST("48 C1 C8 ? 48 89 05 ? ? ? ? 48 33 C1 48 89 05 ? ? ? ? C3"); // Alternatively: CC 48 B9 ? ? ? ? ? ? ? ? 48 8D 05
-		auto device_id_insn = Module(nullptr).range.scan(sig_inst);
+		Pointer device_id_insn;
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("48 C1 C0 1D 48 89 05 ? ? ? ? 48 03 C1 48 89 05 ? ? ? ? C3");
+			device_id_insn = Module(nullptr).range.scan(sig_inst);
+		}
+		else
+		{
+			SIG_INST("48 C1 C8 ? 48 89 05 ? ? ? ? 48 33 C1 48 89 05 ? ? ? ? C3"); // Alternatively: CC 48 B9 ? ? ? ? ? ? ? ? 48 8D 05
+			device_id_insn = Module(nullptr).range.scan(sig_inst);
+		}
 #if LOGGING
 		conout << "device_id_insn = " << device_id_insn.as<void*>() << std::endl;
 #endif
@@ -4299,7 +4321,12 @@ static SOUP_FORCEINLINE void create_all_hooks()
 	if (have_scripting)
 	{
 		void* lua_set_global;
-		if (game_version >= GV(35, 5, 0))
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B FA 48 8B D9 BA EE D8 FF FF E8");
+			lua_set_global = Module(nullptr).range.scan(sig_inst).as<void*>();
+		}
+		else if (game_version >= GV(35, 5, 0))
 		{
 			SIG_INST("48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 F6 41 01 04 48 8B FA");
 			lua_set_global = Module(nullptr).range.scan(sig_inst).as<void*>();
@@ -5227,7 +5254,12 @@ static SOUP_FORCEINLINE void create_all_hooks()
 	if (game_version >= GV(40, 0, 0))
 	{
 		void* anticheat_sideloading_check;
-		if (game_version >= GV(41, 0, 0))
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("40 55 56 41 54 41 55 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 80 01 00 00 4C 8B C2");
+			anticheat_sideloading_check = Module(nullptr).range.scan(sig_inst).as<void*>();
+		}
+		else if (game_version >= GV(41, 0, 0))
 		{
 			SIG_INST("40 55 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 80 01 00 00 48 8B 81");
 			anticheat_sideloading_check = Module(nullptr).range.scan(sig_inst).as<void*>();
@@ -5309,7 +5341,12 @@ static SOUP_FORCEINLINE void do_pointer_scans()
 
 	if (have_scripting)
 	{
-		if (game_version >= GV(40, 0, 0))
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("48 89 5C 24 08 48 89 6C 24 18 56 57 41 56 48 83 EC 20 48 8B EA 48 8B F9 48 85 D2 0F 85");
+			luau_pushstring = Module(nullptr).range.scan(sig_inst).as<luau_pushstring_t>();
+		}
+		else if (game_version >= GV(40, 0, 0))
 		{
 			SIG_INST("48 89 74 24 18 57 48 83 EC 20 48 8B F2 48 8B F9 48 85 D2 75 17 48 8B 41 08 89 50 0C");
 			luau_pushstring = Module(nullptr).range.scan(sig_inst).as<luau_pushstring_t>();
@@ -5356,8 +5393,16 @@ static SOUP_FORCEINLINE void do_pointer_scans()
 
 	if (have_scripting)
 	{
-		SIG_INST("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 49 63 F9 48 8B 49 18 49 8B F0");
-		luau_pushcclosurek = Module(nullptr).range.scan(sig_inst).as<luau_pushcclosurek_t>();
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 20 4C 8B 51 18 49 8B E8 49 63 F9");
+			luau_pushcclosurek = Module(nullptr).range.scan(sig_inst).as<luau_pushcclosurek_t>();
+		}
+		else
+		{
+			SIG_INST("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B D9 49 63 F9 48 8B 49 18 49 8B F0");
+			luau_pushcclosurek = Module(nullptr).range.scan(sig_inst).as<luau_pushcclosurek_t>();
+		}
 #if LOGGING
 		conout << "luau_pushcclosurek = " << (void*)luau_pushcclosurek << std::endl;
 #endif
@@ -5395,8 +5440,16 @@ static SOUP_FORCEINLINE void do_pointer_scans()
 
 	if (have_scripting)
 	{
-		SIG_INST("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 4C 8B 49 18 41 8B F0");
-		luau_createtable = Module(nullptr).range.scan(sig_inst).as<luau_createtable_t>();
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("48 89 6C 24 18 56 57 41 56 48 83 EC 20 4C 8B 49 18 41 8B E8 44 8B F2");
+			luau_createtable = Module(nullptr).range.scan(sig_inst).as<luau_createtable_t>();
+		}
+		else
+		{
+			SIG_INST("48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 4C 8B 49 18 41 8B F0");
+			luau_createtable = Module(nullptr).range.scan(sig_inst).as<luau_createtable_t>();
+		}
 #if LOGGING
 		conout << "luau_createtable = " << (void*)luau_createtable << std::endl;
 #endif
@@ -5429,7 +5482,12 @@ static SOUP_FORCEINLINE void do_pointer_scans()
 
 	if (have_scripting)
 	{
-		if (game_version >= GV(43, 0, 0))
+		if (game_version >= GV(45, 0, 0))
+		{
+			SIG_INST("40 53 57 48 83 EC 28 0F B7 41 50 48 8B D9 66 FF C0 49 63 F8");
+			luauD_call = Module(nullptr).range.scan(sig_inst).as<luauD_call_t>();
+		}
+		else if (game_version >= GV(43, 0, 0))
         {
             SIG_INST("48 89 5C 24 18 57 48 83 EC 20 0F B7 41 50 48 8B D9 66 FF C0 49 63 F8");
             luauD_call = Module(nullptr).range.scan(sig_inst).as<luauD_call_t>();
@@ -5798,10 +5856,11 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 		bool supported_build_label_43 = true;
 		bool supported_executable_hash_43 = true;
 		std::string executable_sha256_hex;
-		if (game_version >= GV(43, 0, 0) && game_version < GV(45, 0, 0))
+		if (game_version >= GV(43, 0, 0) && game_version < GV(46, 0, 0))
 		{
 			supported_build_label_43 = g_client_tunables.isStringInArray(
-				game_version >= GV(44, 0, 0) ? joaat::compileTimeHash("supported_builds_44") : joaat::compileTimeHash("supported_builds_43"),
+				game_version >= GV(45, 0, 0) ? joaat::compileTimeHash("supported_builds_45")
+				: (game_version >= GV(44, 0, 0) ? joaat::compileTimeHash("supported_builds_44") : joaat::compileTimeHash("supported_builds_43")),
 				joaat::hashRange(build_version, 16));
 			try
 			{
@@ -5818,7 +5877,8 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 					renovice::engine_params::set_executable_digest(executable_sha256_hex);
 					supported_executable_hash_43 =
 						g_client_tunables.isStringInArray(
-							game_version >= GV(44, 0, 0) ? joaat::compileTimeHash("supported_client_sha256_44") : joaat::compileTimeHash("supported_client_sha256_43"),
+							game_version >= GV(45, 0, 0) ? joaat::compileTimeHash("supported_client_sha256_45")
+							: (game_version >= GV(44, 0, 0) ? joaat::compileTimeHash("supported_client_sha256_44") : joaat::compileTimeHash("supported_client_sha256_43")),
 							joaat::hash(executable_sha256_hex));
 				}
 			}
@@ -5844,7 +5904,7 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 		const bool unsupported_build_43 = strict_allowlist
 			&& (!supported_build_label_43 || !supported_executable_hash_43);
 		owf_select_current_luau_type_layout(
-            game_version >= GV(43, 0, 0) && game_version < GV(45, 0, 0)
+            game_version >= GV(43, 0, 0) && game_version < GV(46, 0, 0)
             && !unsupported_build_43);
 		if (unsupported_build_43 || game_version >= g_client_tunables.getInt(joaat::compileTimeHash("toonew")))
 		{

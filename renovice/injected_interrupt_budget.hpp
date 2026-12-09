@@ -6,6 +6,8 @@ namespace renovice::injection {
 // Both exact signatures must resolve before the existing field can be used.
 inline constexpr char signature_interrupt_increment_u43[] =
     "FF 81 88 00 00 00 8B 81 88 00 00 00 C3";
+inline constexpr char signature_interrupt_increment_u45[] =
+    "FF 81 90 00 00 00 8B 81 90 00 00 00 C3";
 inline constexpr char signature_interrupt_guard_u43[] =
     "85 D2 79 19 53 48 83 EC 20 48 8B D9 E8 ? ? ? ? 3D 00 35 0C 00 7F 06";
 

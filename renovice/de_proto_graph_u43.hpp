@@ -26,7 +26,8 @@ struct TargetProtoGraph
 // Construct off the execution path; never publish an incomplete graph.
 template <typename Reader>
 TargetProtoGraph collect_target_proto_graph_u43(std::uintptr_t root, Reader&& read,
-	std::size_t maximum_nodes = 4096, std::size_t maximum_depth = 256)
+	std::size_t maximum_nodes = 4096, std::size_t maximum_depth = 256,
+	std::uint8_t expected_gc_tag = 12)
 {
 	TargetProtoGraph result;
 	std::unordered_map<std::uintptr_t, int> colors;
@@ -55,7 +56,7 @@ TargetProtoGraph collect_target_proto_graph_u43(std::uintptr_t root, Reader&& re
 		std::memcpy(&instructions, bytes.data() + 0x88, sizeof(instructions));
 		std::memcpy(&count, bytes.data() + 0x8c, sizeof(count));
 		std::memcpy(&bytecode_id, bytes.data() + 0xa8, sizeof(bytecode_id));
-		if (bytes[0] != 12 || instructions <= 0 || instructions > 1048576
+		if (bytes[0] != expected_gc_tag || instructions <= 0 || instructions > 1048576
 			|| code < 0x10000 || code % 4 != 0 || bytecode_id < 0
 			|| count < 0 || static_cast<std::size_t>(count) > maximum_nodes)
 			return reject("prototype-layout-mismatch", address);

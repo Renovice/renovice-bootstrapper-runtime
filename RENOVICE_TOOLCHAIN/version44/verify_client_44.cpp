@@ -94,9 +94,9 @@ std::uint32_t rol32(std::uint32_t value, unsigned bits)
 	return static_cast<std::uint32_t>((value << bits) | (value >> (32 - bits)));
 }
 
-std::uint32_t wf_hash(std::string_view name)
+std::uint32_t wf_hash(std::string_view name, std::uint32_t seed)
 {
-	std::uint32_t hash = 0x768e5ed0u;
+	std::uint32_t hash = seed;
 	for (const unsigned char c : name)
 	{
 		hash ^= c;
@@ -105,9 +105,9 @@ std::uint32_t wf_hash(std::string_view name)
 	return rol32(~hash, 17);
 }
 
-std::string native_pattern(std::string_view name)
+std::string native_pattern(std::string_view name, std::uint32_t seed)
 {
-	const auto hash = wf_hash(name);
+	const auto hash = wf_hash(name, seed);
 	char text[24]{};
 	std::snprintf(
 		text,
@@ -276,13 +276,16 @@ bool verify_de_vm_authority(const std::vector<std::uint8_t>& file)
 
 int main(int argc, char** argv)
 {
-	if (argc != 4)
+	if (argc != 4 && argc != 5)
 	{
-		std::cerr << "usage: verify_client_44.exe <Warframe.x64.exe> <undump-raw-hex> <undump-rva-hex>\n";
+		std::cerr << "usage: verify_client_44.exe <Warframe.x64.exe> <undump-raw-hex> <undump-rva-hex> [family=44|45]\n";
 		return 2;
 	}
 	const auto expected_undump_raw = static_cast<std::size_t>(std::stoull(argv[2], nullptr, 16));
 	const auto expected_undump_rva = static_cast<std::size_t>(std::stoull(argv[3], nullptr, 16));
+	const int family = argc == 5 ? std::stoi(argv[4]) : 44;
+	const bool u45 = family >= 45;
+	const std::uint32_t seed = u45 ? 0xaed008b8u : 0x768e5ed0u;
 
 	std::ifstream stream(argv[1], std::ios::binary);
 	if (!stream)
@@ -302,7 +305,9 @@ int main(int argc, char** argv)
 	};
 
 	exact("Application frame loop", renovice::application_frame::current_u43_pattern);
-	exact("GameHttpRequest caller", "48 8D 53 18 E8 ? ? ? ? 48 8D 8B");
+	exact("GameHttpRequest caller", u45
+		? "48 8D 53 18 E8 ? ? ? ? 33 C9 E8 ? ? ? ? 48 8D 8F 88 00 00 00"
+		: "48 8D 53 18 E8 ? ? ? ? 48 8D 8B");
 	exact("encrypted string append", "40 53 57 41 54 48 83 EC 20 44 8B E2 48 8B F9 48 85 C9");
 	exact("encrypted string discharge", "48 8B C4 48 89 50 10 53 41 56 48 83 EC 58 48 89 68 18 48 8B D9 48 8B 09 4C 8B F2");
 	exact("Curl resolver", "48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 45 0F 48 8B 45 7F 48 8B F9");
@@ -310,26 +315,30 @@ int main(int argc, char** argv)
 	exact("Curl verify host", "40 53 55 56 57 41 54 41 55 41 57 48 83 EC 70 48 8B 05 ? ? ? ? 48 33 C4 48 89 44 24 60 49 8B 18 4C 8B F9");
 	exact("worldstate integrity", "48 89 5C 24 ? 48 89 74 24 ? 48 89 7C 24 ? 55 41 56 41 57 48 8B EC 48 83 EC ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 45 ? 48 8B F9 84 D2");
 	exact("Lua set-global-by-hash", "49 8B 4E 20 BA ? ? ? ? E8 ? ? ? ? 49 8B 4E 20 E8");
-	exact("Lua set-global", "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 F6 41 01 04 48 8B FA");
+	exact("Lua set-global", u45
+		? "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B FA 48 8B D9 BA EE D8 FF FF E8"
+		: "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 F6 41 01 04 48 8B FA");
 	exact("inject module loader", renovice::injection::signature_module_loader);
 	exact("inject name-key builder", renovice::injection::signature_name_key_builder);
-	exact("inject getfield", renovice::injection::signature_getfield);
+	exact("inject getfield", u45 ? renovice::injection::signature_getfield_u45 : renovice::injection::signature_getfield);
 	exact("inject setfield", renovice::injection::signature_setfield);
 	exact("inject checkstack", renovice::injection::signature_checkstack);
 	exact("U43 native stack GC barrier", renovice::injection::signature_gc_barrierback_u43);
-	exact("U43 native lua_pushvalue", renovice::injection::signature_lua_pushvalue_u43);
+	exact("native lua_pushvalue", u45 ? renovice::injection::signature_lua_pushvalue_u45 : renovice::injection::signature_lua_pushvalue_u43);
 	exact("inject game allocator", renovice::injection::signature_game_allocator);
-	exact("inject protected call", renovice::injection::signature_protected_call);
-	exact("inject Luau VM execute", renovice::injection::signature_vm_execute);
+	exact("inject protected call", u45 ? renovice::injection::signature_protected_call_u45 : renovice::injection::signature_protected_call);
+	exact("inject Luau VM execute", u45 ? renovice::injection::signature_vm_execute_u45 : renovice::injection::signature_vm_execute);
 	pass &= verify_de_vm_authority(data);
 	exact("SWF Oodle decompressor", renovice::swf::signature_oodle_decompress);
 	exact("SWF parser boundary", renovice::swf::signature_parser_u44);
 	exact("Riven GFx dispatcher", renovice::riven::signature_gfx_dispatch);
 	exact("Riven SetStringVariable", renovice::riven::signature_set_string_variable);
-	exact("Riven movie argument", renovice::riven::signature_movie_argument);
+	exact("Riven movie argument", u45 ? renovice::riven::signature_movie_argument_u45 : renovice::riven::signature_movie_argument);
 	exact("Riven string argument", renovice::riven::signature_string_argument);
 	exact("Riven type argument", renovice::riven::signature_type_argument_u44);
-	const auto undump_pattern = parse_pattern("40 53 55 56 57 41 55 41 56 41 57 48 81 EC F0 01 00 00 48 8B 05 ? ? ? ? 48 33");
+	const auto undump_pattern = parse_pattern(u45
+		? "40 53 55 56 57 41 54 41 55 41 56 48 81 EC 20 02 00 00 48 8B 05 ? ? ? ? 48 33 C4"
+		: "40 53 55 56 57 41 55 41 56 41 57 48 81 EC F0 01 00 00 48 8B 05 ? ? ? ? 48 33");
 	const auto undump_hits = scan(data, undump_pattern);
 	const bool undump_pass = undump_hits.size() == 1 && undump_hits.front() == expected_undump_raw;
 	std::cout << (undump_pass ? "PASS" : "FAIL")
@@ -347,19 +356,20 @@ int main(int argc, char** argv)
 		"excludedFromSimulacrum",
 	})
 	{
-		exact(std::string("native ") + name, native_pattern(name));
+		exact(std::string("native ") + name, native_pattern(name, seed));
 	}
 
 	const auto config_pair =
-		native_pattern("GetConfigBool")
+		native_pattern("GetConfigBool", seed)
 		+ " ? ? ? ? ? ? ? ? "
-		+ native_pattern("SetConfigBool");
+		+ native_pattern("SetConfigBool", seed);
 	pass &= expect_matches(data, "native GetConfigBool/SetConfigBool pair", config_pair, 1, 8);
 
 	const auto profile_pattern = parse_pattern("40 55 53 56 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 ? ? ? ? 48 8D 99 ? ? ? ? 48 8B F1");
 	const auto profile_hits = scan(data, profile_pattern);
 	const auto profile_value = profile_hits.size() == 1 ? read_u32(data, profile_hits.front() + 0x27) : 0;
-	const bool profile_pass = profile_hits.size() == 1 && profile_value == 0x2b8;
+	const std::uint32_t expected_profile = u45 ? 0x2b0u : 0x2b8u;
+	const bool profile_pass = profile_hits.size() == 1 && profile_value == expected_profile;
 	std::cout << (profile_pass ? "PASS" : "FAIL")
 		<< "\tprofile-dir displacement\tmatches=" << profile_hits.size()
 		<< " value=0x" << std::hex << profile_value << std::dec << '\n';

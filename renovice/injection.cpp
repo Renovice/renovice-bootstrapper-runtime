@@ -878,8 +878,13 @@ void append_luau_frame(
 	std::size_t frame_index,
 	std::uintptr_t call_info) noexcept
 {
+	luau_CallInfo_45 frame_info_45{};
+	const bool is_u45 = game_version >= GV(45, 0, 0);
 	luau_CallInfo frame_info{};
-	if (!read_fault_value(call_info, frame_info))
+	const bool read_ok = is_u45
+		? read_fault_value(call_info, frame_info_45)
+		: read_fault_value(call_info, frame_info);
+	if (!read_ok)
 	{
 		output.append("\r\nluau_frame[");
 		output.append_decimal(frame_index);
@@ -887,7 +892,13 @@ void append_luau_frame(
 		output.append(" <unreadable>");
 		return;
 	}
-	const auto function_slot = reinterpret_cast<std::uintptr_t>(frame_info.func);
+	const auto* const frame_func = is_u45 ? frame_info_45.func : frame_info.func;
+	const auto* const frame_base = is_u45 ? frame_info_45.base : frame_info.base;
+	const auto* const frame_top = is_u45 ? frame_info_45.top : frame_info.top;
+	const auto* const frame_savedpc = is_u45 ? frame_info_45.savedpc : frame_info.savedpc;
+	const int frame_nresults = is_u45 ? frame_info_45.nresults : frame_info.nresults;
+	const unsigned int frame_flags = is_u45 ? frame_info_45.flags : frame_info.flags;
+	const auto function_slot = reinterpret_cast<std::uintptr_t>(frame_func);
 	luau_TValue function{};
 	if (!read_fault_value(function_slot, function))
 	{
@@ -903,14 +914,14 @@ void append_luau_frame(
 	output.append("] ci="); output.append_hex(call_info);
 	output.append(" func_slot="); output.append_hex(function_slot);
 	output.append(" base="); output.append_hex(
-		reinterpret_cast<std::uintptr_t>(frame_info.base));
+		reinterpret_cast<std::uintptr_t>(frame_base));
 	output.append(" top="); output.append_hex(
-		reinterpret_cast<std::uintptr_t>(frame_info.top));
+		reinterpret_cast<std::uintptr_t>(frame_top));
 	output.append(" savedpc="); output.append_hex(
-		reinterpret_cast<std::uintptr_t>(frame_info.savedpc));
+		reinterpret_cast<std::uintptr_t>(frame_savedpc));
 	output.append(" nresults="); output.append_decimal(
-		static_cast<std::uint32_t>(frame_info.nresults));
-	output.append(" flags="); output.append_decimal(frame_info.flags);
+		static_cast<std::uint32_t>(frame_nresults));
+	output.append(" flags="); output.append_decimal(frame_flags);
 	output.append(" tag="); output.append_decimal(function.type);
 	output.append(" closure="); output.append_hex(function.value.as_uintptr);
 	if ((function.type != LUAU_FUNCTION
@@ -946,7 +957,7 @@ void append_luau_frame(
 	{
 		output.append(" proto=");
 		output.append_hex(reinterpret_cast<std::uintptr_t>(closure.l.p));
-		const auto savedpc = reinterpret_cast<std::uintptr_t>(frame_info.savedpc);
+		const auto savedpc = reinterpret_cast<std::uintptr_t>(frame_savedpc);
 		if (savedpc >= 0x10020)
 		{
 			output.append(" code[-8..+3]=");
@@ -994,9 +1005,10 @@ void append_luau_state(
 	output.append(" stack_last="); output.append_hex(
 		reinterpret_cast<std::uintptr_t>(state.stack_last));
 
+	const auto frame_stride = luau_call_info_size();
 	if (current_call < 0x10000 || base_call < 0x10000
 		|| current_call < base_call
-		|| current_call - base_call > sizeof(luau_CallInfo) * 4096)
+		|| current_call - base_call > frame_stride * 4096)
 	{
 		output.append("\r\nluau_call_chain=<invalid bounds>");
 		return;
@@ -1005,8 +1017,8 @@ void append_luau_state(
 	for (std::size_t frame = 0; frame < 32 && call_info >= base_call; ++frame)
 	{
 		append_luau_frame(output, frame, call_info);
-		if (call_info == base_call || call_info < sizeof(luau_CallInfo)) break;
-		call_info -= sizeof(luau_CallInfo);
+		if (call_info == base_call || call_info < frame_stride) break;
+		call_info -= frame_stride;
 	}
 }
 
@@ -1371,15 +1383,16 @@ bool run_script_boundary_is_live(
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	const auto owner = reinterpret_cast<std::uintptr_t>(boundary.owner_call_info);
+	const auto frame_stride = luau_call_info_size();
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), maximum_total_frames)
+			current, base, frame_stride, maximum_total_frames)
 		|| end < base || current >= end
-		|| sizeof(luau_CallInfo) > end - current
+		|| frame_stride > end - current
 		|| owner < base || owner > current
-		|| (owner - base) % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > end - owner
+		|| (owner - base) % frame_stride != 0
+		|| frame_stride > end - owner
 		|| diagnostics::bad_read_ptr(
-			boundary.owner_call_info, sizeof(luau_CallInfo))
+			boundary.owner_call_info, frame_stride)
 		|| boundary.owner_call_info->func == nullptr
 		|| diagnostics::bad_read_ptr(
 			boundary.owner_call_info->func, sizeof(luau_TValue)))
@@ -1417,11 +1430,12 @@ ActiveRunScriptBoundary make_run_script_boundary(
 ) noexcept
 {
 	ActiveRunScriptBoundary boundary;
+	const auto frame_stride = luau_call_info_size();
 	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
 		|| state->global_state == nullptr
 		|| state->ci == nullptr || state->base_ci == nullptr
 		|| state->end_ci == nullptr
-		|| diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+		|| diagnostics::bad_read_ptr(state->ci, frame_stride)
 		|| state->ci->func == nullptr
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue))
 		|| script_resource_identity == 0 || generation == 0)
@@ -1433,9 +1447,9 @@ ActiveRunScriptBoundary make_run_script_boundary(
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), 4096)
+			current, base, frame_stride, 4096)
 		|| end < base || current >= end
-		|| sizeof(luau_CallInfo) > end - current)
+		|| frame_stride > end - current)
 	{
 		return boundary;
 	}
@@ -1544,15 +1558,16 @@ bool stock_native_finalize_is_live(
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	const auto owner = reinterpret_cast<std::uintptr_t>(boundary.owner_call_info);
+	const auto frame_stride = luau_call_info_size();
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), maximum_total_frames)
+			current, base, frame_stride, maximum_total_frames)
 		|| end < base || current >= end
-		|| sizeof(luau_CallInfo) > end - current
+		|| frame_stride > end - current
 		|| owner < base || owner > current
-		|| (owner - base) % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > end - owner
+		|| (owner - base) % frame_stride != 0
+		|| frame_stride > end - owner
 		|| diagnostics::bad_read_ptr(
-			boundary.owner_call_info, sizeof(luau_CallInfo))
+			boundary.owner_call_info, frame_stride)
 		|| boundary.owner_call_info->func == nullptr
 		|| diagnostics::bad_read_ptr(
 			boundary.owner_call_info->func, sizeof(luau_TValue)))
@@ -1586,13 +1601,14 @@ ActiveStockNativeFinalize make_stock_native_finalize(
 ) noexcept
 {
 	ActiveStockNativeFinalize boundary;
+	const auto frame_stride = luau_call_info_size();
 	if (kind == StockNativeFinalizeKind::none || state == nullptr
 		|| diagnostics::bad_read_ptr(state, sizeof(luau_State))
 		|| state->global_state == nullptr || state->intop == nullptr
 		|| state->stack == nullptr || state->stack_last == nullptr
 		|| state->ci == nullptr || state->base_ci == nullptr
 		|| state->end_ci == nullptr
-		|| diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+		|| diagnostics::bad_read_ptr(state->ci, frame_stride)
 		|| state->ci->func == nullptr
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue))
 		|| luau_gettop(state) < 2 || generation == 0)
@@ -1604,9 +1620,9 @@ ActiveStockNativeFinalize make_stock_native_finalize(
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), 4096)
+			current, base, frame_stride, 4096)
 		|| end < base || current >= end
-		|| sizeof(luau_CallInfo) > end - current)
+		|| frame_stride > end - current)
 	{
 		return boundary;
 	}
@@ -1753,15 +1769,16 @@ bool native_call_boundary_is_live(
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	const auto owner = reinterpret_cast<std::uintptr_t>(boundary.owner_call_info);
+	const auto frame_stride = luau_call_info_size();
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), maximum_total_frames)
+			current, base, frame_stride, maximum_total_frames)
 		|| end < base || current >= end
-		|| sizeof(luau_CallInfo) > end - current
+		|| frame_stride > end - current
 		|| owner < base || owner > current
-		|| (owner - base) % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > end - owner
+		|| (owner - base) % frame_stride != 0
+		|| frame_stride > end - owner
 		|| diagnostics::bad_read_ptr(
-			boundary.owner_call_info, sizeof(luau_CallInfo))
+			boundary.owner_call_info, frame_stride)
 		|| boundary.owner_call_info->func == nullptr
 		|| diagnostics::bad_read_ptr(
 			boundary.owner_call_info->func, sizeof(luau_TValue)))
@@ -1801,11 +1818,12 @@ ActiveNativeCallBoundary make_native_call_boundary(
 ) noexcept
 {
 	ActiveNativeCallBoundary boundary;
+	const auto frame_stride = luau_call_info_size();
 	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
 		|| state->global_state == nullptr
 		|| state->ci == nullptr || state->base_ci == nullptr
 		|| state->end_ci == nullptr
-		|| diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+		|| diagnostics::bad_read_ptr(state->ci, frame_stride)
 		|| state->ci->func == nullptr
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue))
 		|| generation == 0)
@@ -1816,9 +1834,9 @@ ActiveNativeCallBoundary make_native_call_boundary(
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), 4096)
+			current, base, frame_stride, 4096)
 		|| end < base || current >= end
-		|| sizeof(luau_CallInfo) > end - current)
+		|| frame_stride > end - current)
 	{
 		return boundary;
 	}
@@ -2281,15 +2299,16 @@ LuaMutationBoundaryBlocker inspect_lua_mutation_boundary(
 	const auto current_ci = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto end_ci = reinterpret_cast<std::uintptr_t>(state->end_ci);
 
+	const auto frame_stride = luau_call_info_size();
 	const auto structural = lua_mutation_boundary_blocker(
 		state->status,
 		stack, intop, outtop, stack_last,
-		base_ci, current_ci, end_ci, sizeof(luau_CallInfo),
+		base_ci, current_ci, end_ci, frame_stride,
 		false, false, false);
 	if (structural != LuaMutationBoundaryBlocker::CurrentFrameInvalid)
 		return structural;
 
-	if (state->ci == nullptr || diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+	if (state->ci == nullptr || diagnostics::bad_read_ptr(state->ci, frame_stride)
 		|| state->ci->func == nullptr
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
 	{
@@ -2312,7 +2331,7 @@ LuaMutationBoundaryBlocker inspect_lua_mutation_boundary(
 	return lua_mutation_boundary_blocker(
 		state->status,
 		stack, intop, outtop, stack_last,
-		base_ci, current_ci, end_ci, sizeof(luau_CallInfo),
+		base_ci, current_ci, end_ci, frame_stride,
 		frame_stack_owned && closure_readable,
 		function,
 		closure != nullptr && closure->isC != 0);
@@ -3821,7 +3840,7 @@ bool published_target_proto_is_live(const TargetProtoRecord& recorded) noexcept
 		sizeof(live_instructions));
 	std::memcpy(&live_bytecode_id, bytes.data() + 0xa8,
 		sizeof(live_bytecode_id));
-	if (bytes[0] != 12 || live_code != recorded.code
+	if (bytes[0] != luau_proto_gc_tag() || live_code != recorded.code
 		|| live_instructions != recorded.instructions
 		|| live_bytecode_id != recorded.bytecode_id)
 	{
@@ -4459,8 +4478,9 @@ DiagnosticDamageCallsite diagnostic_damage_callsite_for_active_stack(
 	}
 	const auto current = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto base = reinterpret_cast<std::uintptr_t>(state->base_ci);
+	const auto frame_stride = luau_call_info_size();
 	if (!valid_target_call_stack_bounds(
-			current, base, sizeof(luau_CallInfo), maximum_total_frames))
+			current, base, frame_stride, maximum_total_frames))
 	{
 		return {};
 	}
@@ -4469,7 +4489,7 @@ DiagnosticDamageCallsite diagnostic_damage_callsite_for_active_stack(
 		frame != maximum_inspected_frames && address >= base; ++frame)
 	{
 		auto* const info = reinterpret_cast<luau_CallInfo*>(address);
-		if (diagnostics::bad_read_ptr(info, sizeof(*info)) || info->func == nullptr
+		if (diagnostics::bad_read_ptr(info, frame_stride) || info->func == nullptr
 			|| diagnostics::bad_read_ptr(info->func, sizeof(luau_TValue)))
 		{
 			break;
@@ -4492,9 +4512,9 @@ DiagnosticDamageCallsite diagnostic_damage_callsite_for_active_stack(
 					identity->instructions) * sizeof(std::uint32_t);
 				if (!diagnostics::bad_read_ptr(
 						reinterpret_cast<const void*>(identity->code), bytes)
-					&& native_callsite_instruction_from_saved_pc(
+					&& native_callsite_instruction_from_saved_pc_profile(
 						reinterpret_cast<const std::uint32_t*>(identity->code),
-						identity->instructions, info->savedpc, instruction, game_version >= GV(44, 0, 0)))
+						identity->instructions, luau_call_info_savedpc(info), instruction, luau_bytecode_profile()))
 				{
 					result.callsite.instruction = instruction;
 					result.callsite.exact = true;
@@ -4502,8 +4522,8 @@ DiagnosticDamageCallsite diagnostic_damage_callsite_for_active_stack(
 				return result;
 			}
 		}
-		if (address == base || address < sizeof(luau_CallInfo)) break;
-		address -= sizeof(luau_CallInfo);
+		if (address == base || address < frame_stride) break;
+		address -= frame_stride;
 	}
 	return {};
 }
@@ -4969,7 +4989,7 @@ bool invoke_shared_callback(
 	outcome.leaf.argument_count = argument_count;
 	outcome.leaf.requested_results = requested_results;
 	const auto memory = capture_shared_callback_memory(state);
-	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);
+	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
 		state, &shared_callback_protected_leaf, &outcome.leaf);
 	outcome.admitted = protected_result.admitted;
@@ -7527,8 +7547,9 @@ std::uint64_t target_key_for_active_call_stack(luau_State* state)
 	{
 		const auto current_call = reinterpret_cast<std::uintptr_t>(state->ci);
 		const auto base_call = reinterpret_cast<std::uintptr_t>(state->base_ci);
+		const auto frame_stride = luau_call_info_size();
 		if (valid_target_call_stack_bounds(
-				current_call, base_call, sizeof(luau_CallInfo), maximum_total_frames))
+				current_call, base_call, frame_stride, maximum_total_frames))
 		{
 			status = "missing";
 			auto call_info_address = current_call;
@@ -7539,7 +7560,7 @@ std::uint64_t target_key_for_active_call_stack(luau_State* state)
 				++inspected_frames;
 				auto* const call_info = reinterpret_cast<luau_CallInfo*>(
 					call_info_address);
-				if (diagnostics::bad_read_ptr(call_info, sizeof(*call_info))
+				if (diagnostics::bad_read_ptr(call_info, frame_stride)
 					|| call_info->func == nullptr
 					|| diagnostics::bad_read_ptr(call_info->func, sizeof(luau_TValue)))
 				{
@@ -7580,11 +7601,11 @@ std::uint64_t target_key_for_active_call_stack(luau_State* state)
 				}
 
 				if (call_info_address == base_call
-					|| call_info_address < sizeof(luau_CallInfo))
+					|| call_info_address < frame_stride)
 				{
 					break;
 				}
-				call_info_address -= sizeof(luau_CallInfo);
+				call_info_address -= frame_stride;
 			}
 			if (!ambiguous && selected_target_key != 0) status = "match";
 		}
@@ -7645,8 +7666,9 @@ TargetCallsite target_callsite_for_active_call_stack(luau_State* state)
 
 	const auto current_call = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto base_call = reinterpret_cast<std::uintptr_t>(state->base_ci);
+	const auto frame_stride = luau_call_info_size();
 	if (!valid_target_call_stack_bounds(
-			current_call, base_call, sizeof(luau_CallInfo), maximum_total_frames))
+			current_call, base_call, frame_stride, maximum_total_frames))
 	{
 		return {};
 	}
@@ -7657,7 +7679,7 @@ TargetCallsite target_callsite_for_active_call_stack(luau_State* state)
 		++frame)
 	{
 		auto* const call_info = reinterpret_cast<luau_CallInfo*>(call_info_address);
-		if (diagnostics::bad_read_ptr(call_info, sizeof(*call_info))
+		if (diagnostics::bad_read_ptr(call_info, frame_stride)
 			|| call_info->func == nullptr
 			|| diagnostics::bad_read_ptr(call_info->func, sizeof(luau_TValue)))
 		{
@@ -7695,9 +7717,9 @@ TargetCallsite target_callsite_for_active_call_stack(luau_State* state)
 					const auto byte_count = static_cast<std::size_t>(proto->instructions)
 						* sizeof(std::uint32_t);
 					if (!diagnostics::bad_read_ptr(reinterpret_cast<const void*>(proto->code), byte_count)
-						&& native_callsite_instruction_from_saved_pc(
+						&& native_callsite_instruction_from_saved_pc_profile(
 							reinterpret_cast<const std::uint32_t*>(proto->code),
-							proto->instructions, call_info->savedpc, instruction, game_version >= GV(44, 0, 0)))
+							proto->instructions, luau_call_info_savedpc(call_info), instruction, luau_bytecode_profile()))
 					{
 						selected.prototype = proto->bytecode_id;
 						selected.instruction = instruction;
@@ -7708,11 +7730,11 @@ TargetCallsite target_callsite_for_active_call_stack(luau_State* state)
 		}
 		if (ambiguous) return {};
 		if (call_info_address == base_call
-			|| call_info_address < sizeof(luau_CallInfo))
+			|| call_info_address < frame_stride)
 		{
 			break;
 		}
-		call_info_address -= sizeof(luau_CallInfo);
+		call_info_address -= frame_stride;
 	}
 	if (selected.target_key == 0 || !selected.exact) return {};
 	return selected;
@@ -7738,8 +7760,9 @@ TargetCallsite target_callsite_for_immediate_lua_caller(luau_State* state)
 	}
 	const auto current_call = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto base_call = reinterpret_cast<std::uintptr_t>(state->base_ci);
+	const auto frame_stride = luau_call_info_size();
 	if (!valid_target_call_stack_bounds(
-			current_call, base_call, sizeof(luau_CallInfo), maximum_total_frames))
+			current_call, base_call, frame_stride, maximum_total_frames))
 	{
 		return {};
 	}
@@ -7750,7 +7773,7 @@ TargetCallsite target_callsite_for_immediate_lua_caller(luau_State* state)
 		++frame)
 	{
 		auto* const call_info = reinterpret_cast<luau_CallInfo*>(call_info_address);
-		if (diagnostics::bad_read_ptr(call_info, sizeof(*call_info))
+		if (diagnostics::bad_read_ptr(call_info, frame_stride)
 			|| call_info->func == nullptr
 			|| diagnostics::bad_read_ptr(call_info->func, sizeof(luau_TValue)))
 		{
@@ -7780,9 +7803,9 @@ TargetCallsite target_callsite_for_immediate_lua_caller(luau_State* state)
 				const auto byte_count = static_cast<std::size_t>(proto->instructions)
 					* sizeof(std::uint32_t);
 				if (diagnostics::bad_read_ptr(reinterpret_cast<const void*>(proto->code), byte_count)
-					|| !native_callsite_instruction_from_saved_pc(
+					|| !native_callsite_instruction_from_saved_pc_profile(
 						reinterpret_cast<const std::uint32_t*>(proto->code),
-						proto->instructions, call_info->savedpc, instruction, game_version >= GV(44, 0, 0)))
+						proto->instructions, luau_call_info_savedpc(call_info), instruction, luau_bytecode_profile()))
 				{
 					return {};
 				}
@@ -7793,8 +7816,8 @@ TargetCallsite target_callsite_for_immediate_lua_caller(luau_State* state)
 			}
 			return selected.exact ? selected : TargetCallsite{};
 		}
-		if (call_info_address == base_call || call_info_address < sizeof(luau_CallInfo)) break;
-		call_info_address -= sizeof(luau_CallInfo);
+		if (call_info_address == base_call || call_info_address < frame_stride) break;
+		call_info_address -= frame_stride;
 	}
 	return {};
 }
@@ -7861,8 +7884,9 @@ void trace_native_call_ingress(
 		{
 			const auto current_call = reinterpret_cast<std::uintptr_t>(state->ci);
 			const auto base_call = reinterpret_cast<std::uintptr_t>(state->base_ci);
+			const auto frame_stride = luau_call_info_size();
 			if (!valid_target_call_stack_bounds(
-					current_call, base_call, sizeof(luau_CallInfo), maximum_total_frames))
+					current_call, base_call, frame_stride, maximum_total_frames))
 			{
 				out << " stack_status=invalid-bounds";
 			}
@@ -7875,7 +7899,7 @@ void trace_native_call_ingress(
 				{
 					auto* const info = reinterpret_cast<luau_CallInfo*>(address);
 					out << " frame" << frame << "_ci=" << info;
-					if (diagnostics::bad_read_ptr(info, sizeof(*info)) || info->func == nullptr
+					if (diagnostics::bad_read_ptr(info, frame_stride) || info->func == nullptr
 						|| diagnostics::bad_read_ptr(info->func, sizeof(luau_TValue)))
 					{
 						out << "_status=unreadable";
@@ -7883,9 +7907,9 @@ void trace_native_call_ingress(
 					}
 					const auto function = *info->func;
 					out << "_tag=" << function.type
-						<< "_savedpc=" << info->savedpc
-						<< "_nresults=" << info->nresults
-						<< "_flags=" << info->flags;
+						<< "_savedpc=" << luau_call_info_savedpc(info)
+						<< "_nresults=" << luau_call_info_nresults(info)
+						<< "_flags=" << luau_call_info_flags(info);
 					luau_Closure* closure = nullptr;
 					if (readable_lua_closure(function, closure))
 					{
@@ -7918,9 +7942,9 @@ void trace_native_call_ingress(
 										* sizeof(std::uint32_t);
 									const bool pc_exact = !diagnostics::bad_read_ptr(
 											reinterpret_cast<const void*>(proto->code), byte_count)
-										&& native_callsite_instruction_from_saved_pc(
+										&& native_callsite_instruction_from_saved_pc_profile(
 											reinterpret_cast<const std::uint32_t*>(proto->code),
-											proto->instructions, info->savedpc, instruction, game_version >= GV(44, 0, 0));
+											proto->instructions, luau_call_info_savedpc(info), instruction, luau_bytecode_profile());
 									out << "_identity_target=0x" << std::hex
 										<< identity->target_key << std::dec
 										<< "_bytecode_id=" << proto->bytecode_id
@@ -7933,8 +7957,8 @@ void trace_native_call_ingress(
 							if (!matched) out << "_identity=missing";
 						}
 					}
-					if (address == base_call || address < sizeof(luau_CallInfo)) break;
-					address -= sizeof(luau_CallInfo);
+					if (address == base_call || address < frame_stride) break;
+					address -= frame_stride;
 				}
 			}
 		}
@@ -9376,7 +9400,7 @@ bool call_callback_runtime(
 	context.arguments[0] = arguments[0];
 	context.arguments[1] = arguments[1];
 	const auto memory = capture_shared_callback_memory(state);
-	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);
+	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
 		state, &callback_runtime_protected_leaf, &context);
 	report_shared_callback_memory(state, "DamageData.copy", memory);
@@ -9467,7 +9491,7 @@ bool set_damage_callback_protected(
 	context.receiver = receiver;
 	context.expected_callback = callback;
 	const auto memory = capture_shared_callback_memory(state);
-	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);
+	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
 		state, &damage_callback_install_protected_leaf, &context);
 	report_shared_callback_memory(state, "SetDamageCallback.install", memory);
@@ -10320,7 +10344,7 @@ void lua_call_before_protected_leaf(luau_State* state, void* raw_context)
 			if (!lua_call_before_leaf_push_value(
 					state, callback_arguments[argument])) return;
 		}
-		state->interrupt_count = 0;
+		state->interrupt_count_ref() = 0;
 		// Two results, nil-padded: nil unless the callback returns values. Only
 		// the exact retire sentinels are interpreted (R3 form, S5 retire-all
 		// alone, or R3 then retire-all); every other value is ignored as
@@ -10430,9 +10454,10 @@ bool lua_call_frame_offset_is_live(
 	const auto begin = reinterpret_cast<std::uintptr_t>(state->base_ci);
 	const auto end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	const auto byte_offset = static_cast<std::uintptr_t>(offset);
+	const auto frame_stride = luau_call_info_size();
 	return end >= begin && byte_offset <= end - begin
-		&& byte_offset % alignof(luau_CallInfo) == 0
-		&& sizeof(luau_CallInfo) <= end - begin - byte_offset;
+		&& byte_offset % frame_stride == 0
+		&& frame_stride <= end - begin - byte_offset;
 }
 
 bool dispatch_lua_call_phase(
@@ -10466,7 +10491,7 @@ bool dispatch_lua_call_phase(
 	const auto current_frame = reinterpret_cast<std::uintptr_t>(state->ci);
 	if (frame_end < frame_begin || current_frame < frame_begin
 		|| current_frame > frame_end
-		|| sizeof(luau_CallInfo) > frame_end - current_frame)
+		|| luau_call_info_size() > frame_end - current_frame)
 	{
 		return false;
 	}
@@ -10545,7 +10570,7 @@ bool dispatch_lua_call_phase(
 	}
 
 	ScopedVmApiFrame frame_capacity(state);
-	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);
+	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());
 	const auto protected_result =
 		de_vm_authority::run_current_vm_protected(
 			state, &lua_call_before_protected_leaf, &context);
@@ -11052,7 +11077,7 @@ bool dispatch_native_call_phase(
 	std::lock_guard execution_lock(lua_execution_mutex);
 	ScopedExecutionDepth execution_depth;
 	ScopedVmApiFrame frame_capacity(state);
-	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);
+	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
 		state, &native_call_phase_protected_leaf, &context);
 	frame_capacity.restore();
@@ -11405,7 +11430,7 @@ bool run_native_observer_protected(
 	NativeObserverProtectedContext& context) noexcept
 {
 	if (state == nullptr) return false;
-	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);
+	ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());
 	const auto result = de_vm_authority::run_current_vm_protected(
 		state, &native_observer_protected_leaf, &context);
 	// A raw VM escape may skip the diagnostic helper's scalar recursion guard.
@@ -14580,7 +14605,7 @@ void remember_target_module_identity(
 		}
 	}
 	TargetProtoGraph graph;
-	if (game_version >= GV(43, 0, 0) && game_version < GV(45, 0, 0))
+	if (game_version >= GV(43, 0, 0) && game_version < GV(46, 0, 0))
 	{
 		graph = collect_target_proto_graph_u43(
 			reinterpret_cast<std::uintptr_t>(closure->l.p),
@@ -14590,7 +14615,8 @@ void remember_target_module_identity(
 				return ReadProcessMemory(GetCurrentProcess(),
 					reinterpret_cast<const void*>(address), output, size, &copied)
 					&& copied == size;
-			});
+			},
+			4096, 256, luau_proto_gc_tag());
 	}
 	else graph.error = "unsupported-prototype-layout-version";
 	if (graph.error == nullptr && setfield != nullptr)
@@ -14742,7 +14768,7 @@ void remember_diagnostic_module_identity(
 	}
 
 	TargetProtoGraph graph;
-	if (game_version >= GV(43, 0, 0) && game_version < GV(45, 0, 0))
+	if (game_version >= GV(43, 0, 0) && game_version < GV(46, 0, 0))
 	{
 		graph = collect_target_proto_graph_u43(
 			reinterpret_cast<std::uintptr_t>(closure->l.p),
@@ -14752,7 +14778,8 @@ void remember_diagnostic_module_identity(
 				return ReadProcessMemory(
 					GetCurrentProcess(), reinterpret_cast<const void*>(address),
 					output, size, &copied) && copied == size;
-			});
+			},
+			4096, 256, luau_proto_gc_tag());
 	}
 	else graph.error = "unsupported-prototype-layout-version";
 	if (graph.error != nullptr)
@@ -15490,7 +15517,7 @@ TargetExecutionBoundary inspect_pause_vm_root_execution(
 			scripts_ui_enabled.load(std::memory_order_acquire))
 		|| state == nullptr || state->ci == nullptr || state->ci->func == nullptr
 		|| state->global_state == nullptr
-		|| diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+		|| diagnostics::bad_read_ptr(state->ci, luau_call_info_size())
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
 	{
 		return boundary;
@@ -15818,12 +15845,13 @@ bool exact_current_lua_instruction(
 ) noexcept
 {
 	raw_instruction = 0;
+	const auto frame_stride = luau_call_info_size();
 	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
 		|| state->ci == nullptr
-		|| diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+		|| diagnostics::bad_read_ptr(state->ci, frame_stride)
 		|| state->ci->func == nullptr
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue))
-		|| state->ci->savedpc == nullptr)
+		|| luau_call_info_savedpc(state->ci) == nullptr)
 	{
 		return false;
 	}
@@ -15847,7 +15875,7 @@ bool exact_current_lua_instruction(
 	std::memcpy(&code, bytes.data() + 0x10, sizeof(code));
 	std::memcpy(&instruction_count, bytes.data() + 0x88,
 		sizeof(instruction_count));
-	if (bytes[0] != 12 || code < 0x10000 || code % sizeof(std::uint32_t) != 0
+	if (bytes[0] != luau_proto_gc_tag() || code < 0x10000 || code % sizeof(std::uint32_t) != 0
 		|| instruction_count <= 0 || instruction_count > 1048576)
 	{
 		return false;
@@ -15859,7 +15887,7 @@ bool exact_current_lua_instruction(
 	std::uint32_t instruction = 0;
 	if (!instruction_from_saved_pc(
 			code, instruction_count,
-			reinterpret_cast<std::uintptr_t>(state->ci->savedpc), instruction))
+			reinterpret_cast<std::uintptr_t>(luau_call_info_savedpc(state->ci)), instruction))
 	{
 		return false;
 	}
@@ -15917,16 +15945,17 @@ std::uint32_t de_luau_interrupt_increment_detour(luau_State* state)
 		// closure, or a callee prototype in no armed slot) returns before any
 		// IsBadReadPtr probe, lease or owner search. A candidate or an unproven
 		// frame shape continues through the unchanged, fully validated path.
-		if (lua_call_prefilter_skips(lua_call_before_prefilter<luau_State, luau_Closure>(
-				state, game_version >= GV(44, 0, 0),
-				[](int tag) { return is_function(tag); }, lua_before_armed_prototypes)))
+		if (lua_call_prefilter_skips(lua_call_before_prefilter_profile<luau_State, luau_Closure>(
+				state, luau_bytecode_profile(),
+				[](int tag) { return is_function(tag); }, lua_before_armed_prototypes,
+				nullptr, luau_call_info_savedpc_offset())))
 		{
 			return;
 		}
 		std::uint32_t raw_instruction = 0;
 		if (!exact_current_lua_instruction(state, raw_instruction)) return;
 		DeLuaCallInstruction decoded;
-		if (!decode_de_lua_call_instruction(raw_instruction, decoded, game_version >= GV(44, 0, 0))) return;
+		if (!decode_de_lua_call_instruction_profile(raw_instruction, decoded, luau_bytecode_profile())) return;
 
 		auto* const info = state->ci;
 		if (info == nullptr || info->base == nullptr || info->top == nullptr)
@@ -15934,14 +15963,14 @@ std::uint32_t de_luau_interrupt_increment_detour(luau_State* state)
 			return;
 		}
 		DeLuaCallWindow window;
-		if (!resolve_de_lua_call_window(
+		if (!resolve_de_lua_call_window_profile(
 				raw_instruction,
 				reinterpret_cast<std::uintptr_t>(info->base),
 				reinterpret_cast<std::uintptr_t>(info->top),
 				reinterpret_cast<std::uintptr_t>(state->outtop),
 				reinterpret_cast<std::uintptr_t>(state->stack),
 				reinterpret_cast<std::uintptr_t>(state->stack_last),
-				sizeof(luau_TValue), 256, window, game_version >= GV(44, 0, 0))
+				sizeof(luau_TValue), 256, window, luau_bytecode_profile())
 			|| diagnostics::bad_read_ptr(
 				reinterpret_cast<const void*>(window.function_slot),
 				sizeof(luau_TValue)))
@@ -16023,14 +16052,15 @@ void observe_native_entry_lua_call(luau_State* state) noexcept
 	}
 	try
 	{
-		if (lua_call_entry_prefilter_skips(lua_call_entry_prefilter<luau_State, luau_Closure>(
-				state, game_version >= GV(44, 0, 0),
-				[](int tag) { return is_function(tag); }, lua_before_armed_prototypes)))
+		if (lua_call_entry_prefilter_skips(lua_call_entry_prefilter_profile<luau_State, luau_Closure>(
+				state, luau_bytecode_profile(),
+				[](int tag) { return is_function(tag); }, lua_before_armed_prototypes,
+				nullptr, luau_call_info_size(), luau_call_info_savedpc_offset())))
 		{
 			return;
 		}
 		auto* const info = state->ci;
-		if (info == nullptr || diagnostics::bad_read_ptr(info, sizeof(luau_CallInfo))
+		if (info == nullptr || diagnostics::bad_read_ptr(info, luau_call_info_size())
 			|| info->func == nullptr || info->base == nullptr || info->top == nullptr
 			|| diagnostics::bad_read_ptr(info->func, sizeof(luau_TValue)))
 		{
@@ -16046,7 +16076,7 @@ void observe_native_entry_lua_call(luau_State* state) noexcept
 		const auto* const proto_bytes = static_cast<const unsigned char*>(closure->l.p);
 		std::uintptr_t code = 0;
 		std::memcpy(&code, proto_bytes + de_proto_code_offset, sizeof(code));
-		if (reinterpret_cast<std::uintptr_t>(info->savedpc) != code) return;   // fresh entry only
+		if (reinterpret_cast<std::uintptr_t>(luau_call_info_savedpc(info)) != code) return;   // fresh entry only
 		if (info->base < state->stack || info->top > state->stack_last || info->base > info->top)
 			return;
 		const auto argument_count = (std::min)(
@@ -16118,7 +16148,8 @@ void note_lua_call_dormant_execution(luau_State* state) noexcept
 		return;
 	}
 	const auto prototype = lua_call_dormant_wake_candidate<luau_State, luau_Closure>(
-		state, [](int tag) { return is_function(tag); }, lua_call_dormant_prototypes);
+		state, [](int tag) { return is_function(tag); }, lua_call_dormant_prototypes,
+		8, luau_call_info_size());
 	if (prototype == 0) return;
 	try
 	{
@@ -16170,7 +16201,7 @@ TargetRootEntry inspect_target_root_entry(luau_State* state) noexcept
 	if (!target_root_watch_enabled.load(std::memory_order_acquire)
 		|| state == nullptr || state->ci == nullptr || state->ci->func == nullptr
 		|| state->global_state == nullptr
-		|| diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+		|| diagnostics::bad_read_ptr(state->ci, luau_call_info_size())
 		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
 	{
 		return entry;
@@ -16472,7 +16503,7 @@ void vm_execute_detour(luau_State* state)
 		if (generation_dispatch
 			&& state != nullptr && state->ci != nullptr
 			&& state->ci->func != nullptr && state->global_state != nullptr
-			&& !diagnostics::bad_read_ptr(state->ci, sizeof(luau_CallInfo))
+			&& !diagnostics::bad_read_ptr(state->ci, luau_call_info_size())
 			&& !diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
 		{
 			target_execution_key = target_key_for_published_closure(
@@ -16765,7 +16796,9 @@ bool ensure_callback_runtime(luau_State* state, void* manager,
 	if (ready) return true;
 	Chunk runtime;
 	runtime.name = "embedded-callback-runtime-v45";
-	if (game_version >= GV(44, 0, 0))
+	if (game_version >= GV(45, 0, 0))
+		runtime.bytes.assign(std::begin(callback_runtime_bytecode_u45), std::end(callback_runtime_bytecode_u45));
+	else if (game_version >= GV(44, 0, 0))
         runtime.bytes.assign(std::begin(callback_runtime_bytecode_u44), std::end(callback_runtime_bytecode_u44));
     else runtime.bytes.assign(std::begin(callback_runtime_bytecode), std::end(callback_runtime_bytecode));
 	const bool passed = run_chunk(runtime, state, &callback_runtime_registry_key,
@@ -16800,7 +16833,9 @@ bool ensure_automatic_damage_runtime(
 
 	Chunk runtime;
 	runtime.name = "embedded-automatic-damage-runtime-v86";
-	if (game_version >= GV(44, 0, 0))
+	if (game_version >= GV(45, 0, 0))
+		runtime.bytes.assign(std::begin(automatic_damage_runtime_bytecode_u45), std::end(automatic_damage_runtime_bytecode_u45));
+	else if (game_version >= GV(44, 0, 0))
         runtime.bytes.assign(std::begin(automatic_damage_runtime_bytecode_u44), std::end(automatic_damage_runtime_bytecode_u44));
     else runtime.bytes.assign(std::begin(automatic_damage_runtime_bytecode), std::end(automatic_damage_runtime_bytecode));
 	const bool passed = run_chunk(
@@ -19448,7 +19483,13 @@ bool ensure_export_hook_runtime(
 
 	Chunk runtime;
 	runtime.name = "embedded-export-hook-runtime-v1";
-	if (game_version >= GV(44, 0, 0))
+	if (game_version >= GV(45, 0, 0))
+	{
+		runtime.bytes.assign(
+			std::begin(export_hook_runtime_bytecode_u45),
+			std::end(export_hook_runtime_bytecode_u45));
+	}
+	else if (game_version >= GV(44, 0, 0))
 	{
 		runtime.bytes.assign(
 			std::begin(export_hook_runtime_bytecode_u44),
@@ -20147,14 +20188,18 @@ bool install_loader_hook()
 	const auto& range = game.range;
 	auto loader = resolve_unique<Loader>(range, signature_module_loader, "module loader");
 	key_builder = resolve_unique<KeyBuilder>(range, signature_name_key_builder, "name-key builder");
-	getfield = resolve_unique<FieldFunction>(range, signature_getfield, "getfield");
+	getfield = resolve_unique<FieldFunction>(
+		range, game_version >= GV(45, 0, 0) ? signature_getfield_u45 : signature_getfield, "getfield");
 	setfield = resolve_unique<FieldFunction>(range, signature_setfield, "setfield");
 	if (!initialise_game_vm_stack_bridge()) return false;
 	game_allocate = resolve_unique<GameAllocate>(range, signature_game_allocator, "game allocator");
-	protected_call = resolve_unique<ProtectedCall>(range, signature_protected_call, "protected call");
-	auto vm_execute = resolve_unique<VmExecute>(range, signature_vm_execute, "Luau VM execute");
+	protected_call = resolve_unique<ProtectedCall>(
+		range, game_version >= GV(45, 0, 0) ? signature_protected_call_u45 : signature_protected_call, "protected call");
+	auto vm_execute = resolve_unique<VmExecute>(
+		range, game_version >= GV(45, 0, 0) ? signature_vm_execute_u45 : signature_vm_execute, "Luau VM execute");
 	auto interrupt_increment = resolve_unique<DeLuauInterruptIncrement>(range,
-		signature_interrupt_increment_u43, "U43 thread interrupt increment");
+		game_version >= GV(45, 0, 0) ? signature_interrupt_increment_u45 : signature_interrupt_increment_u43,
+		"U43/U45 thread interrupt increment");
 	auto interrupt_guard = resolve_unique<void*>(range,
 		signature_interrupt_guard_u43, "U43 DE Luau interrupt callback");
 	if (loader == nullptr || key_builder == nullptr || getfield == nullptr
@@ -20251,8 +20296,9 @@ bool initialise_game_vm_stack_bridge() noexcept
 			range, signature_gc_barrierback_u43,
 			"U43 stack GC write barrier");
 		auto* const resolved_pushvalue = resolve_unique<GamePushValue>(
-			range, signature_lua_pushvalue_u43,
-			"U43 native lua_pushvalue");
+			range,
+			game_version >= GV(45, 0, 0) ? signature_lua_pushvalue_u45 : signature_lua_pushvalue_u43,
+			"U43/U45 native lua_pushvalue");
 		if (resolved_check_stack == nullptr || resolved_barrier == nullptr
 			|| resolved_pushvalue == nullptr)
 		{

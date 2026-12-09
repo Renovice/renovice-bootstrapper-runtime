@@ -65,6 +65,13 @@ $certifiedClients = @(@{
     Sha256 = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb"
     UndumpRaw = "191a010"
     UndumpRva = "191ac10"
+}, @{
+    # 45.0.0 Tau (2026.12.08.23.26)
+    Version = "2026.12.08.23.26"
+    Sha256 = "c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c"
+    UndumpRaw = "1930d40"
+    UndumpRva = "1931940"
+    Family = 45
 })
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $ProxyDllPath = if ([string]::IsNullOrWhiteSpace($ProxyDllPath)) {
@@ -137,7 +144,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Version 44 verifier compilation failed: $LASTEXITCODE"
 }
 
-& $binary $resolvedExe $expected.UndumpRaw $expected.UndumpRva
+$family = if ($expected.ContainsKey("Family")) { $expected.Family } else { 44 }
+& $binary $resolvedExe $expected.UndumpRaw $expected.UndumpRva $family
 if ($LASTEXITCODE -ne 0) {
     throw "Version 44 executable scan failed: $LASTEXITCODE"
 }
@@ -149,11 +157,14 @@ $mainSource = Get-Content -LiteralPath (Join-Path $repo "main.cpp") -Raw
 
 $dataChecks = [ordered]@{
     "U44 seed" = $seedData.Contains('"44.0.0": 1989041872')
-    "U45 coarse cutoff" = $tunableData.Contains('"toonew": { "$gv": "45.0.0" }')
+    "U45 seed" = $seedData.Contains('"45.0.0": 2932869304')
+    "U46 coarse cutoff" = $tunableData.Contains('"toonew": { "$gv": "46.0.0" }')
     "U44 exact build" = $tunableData.Contains('"2026.09.24.13.29"')
     "U44 exact executable hash" = $tunableData.Contains('"45fa6ad0769cc8ca7fa7e0ffdee65c0c0932e11744146781ad18c45b16e4a81c"')
-    "Source exact build gate" = $mainSource.Contains('supported_builds_44') -and $mainSource.Contains('joaat::hashRange(build_version, 16)')
-    "Source exact hash gate" = $mainSource.Contains('supported_client_sha256_44') -and $mainSource.Contains('sha256::hash(executable_reader)')
+    "U45 exact build" = $tunableData.Contains('"2026.12.08.23.26"')
+    "U45 exact executable hash" = $tunableData.Contains('"c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c"')
+    "Source exact build gate" = $mainSource.Contains('supported_builds_44') -and $mainSource.Contains('supported_builds_45') -and $mainSource.Contains('joaat::hashRange(build_version, 16)')
+    "Source exact hash gate" = $mainSource.Contains('supported_client_sha256_44') -and $mainSource.Contains('supported_client_sha256_45') -and $mainSource.Contains('sha256::hash(executable_reader)')
     "Existing U43 gate retained" = $mainSource.Contains('supported_client_sha256_43')
 }
 

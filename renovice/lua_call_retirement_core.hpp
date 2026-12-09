@@ -721,13 +721,23 @@ inline bool lua_call_prefilter_skips(LuaCallPrefilterVerdict verdict) noexcept
 // full path would also reject; any unproven shape is `undecided`.
 // Template parameters are the runtime's luau types (or test mirrors with the
 // same member names).
+inline std::uintptr_t read_call_info_savedpc(
+	const void* ci,
+	std::size_t savedpc_offset) noexcept
+{
+	std::uintptr_t pc = 0;
+	std::memcpy(&pc, reinterpret_cast<const unsigned char*>(ci) + savedpc_offset, sizeof(pc));
+	return pc;
+}
+
 template <typename State, typename Closure, typename IsFunction>
-inline LuaCallPrefilterVerdict lua_call_before_prefilter(
+inline LuaCallPrefilterVerdict lua_call_before_prefilter_profile(
 	const State* state,
-	bool u44,
+	int profile,
 	IsFunction&& is_function,
 	const LuaCallAddressSet& armed,
-	std::uintptr_t* callee_proto = nullptr) noexcept
+	std::uintptr_t* callee_proto = nullptr,
+	std::size_t savedpc_offset = 0x18) noexcept
 {
 	if (callee_proto != nullptr) *callee_proto = 0;
 	const auto* const ci = state->ci;
@@ -736,12 +746,12 @@ inline LuaCallPrefilterVerdict lua_call_before_prefilter(
 	{
 		return LuaCallPrefilterVerdict::undecided;
 	}
-	const auto pc = reinterpret_cast<std::uintptr_t>(ci->savedpc);
+	const auto pc = read_call_info_savedpc(ci, savedpc_offset);
 	if (pc < 0x10000 + sizeof(std::uint32_t) || pc % sizeof(std::uint32_t) != 0)
 		return LuaCallPrefilterVerdict::undecided;
 	const auto raw = *(reinterpret_cast<const std::uint32_t*>(pc) - 1);
 	DeLuaCallInstruction decoded;
-	if (!decode_de_lua_call_instruction(raw, decoded, u44))
+	if (!decode_de_lua_call_instruction_profile(raw, decoded, profile))
 		return LuaCallPrefilterVerdict::skip_not_a_call;
 	const auto* const base = ci->base;
 	const auto* const top = ci->top;
@@ -763,6 +773,18 @@ inline LuaCallPrefilterVerdict lua_call_before_prefilter(
 		? LuaCallPrefilterVerdict::candidate : LuaCallPrefilterVerdict::skip_not_armed;
 }
 
+template <typename State, typename Closure, typename IsFunction>
+inline LuaCallPrefilterVerdict lua_call_before_prefilter(
+	const State* state,
+	bool u44,
+	IsFunction&& is_function,
+	const LuaCallAddressSet& armed,
+	std::uintptr_t* callee_proto = nullptr) noexcept
+{
+	return lua_call_before_prefilter_profile<State, Closure>(
+		state, u44 ? 44 : 43, std::forward<IsFunction>(is_function), armed, callee_proto, 0x18);
+}
+
 // S4 execution evidence at a natural VM-execute entry: the prototype of the
 // first Lua closure on the call chain (the entered frame, then up to
 // `maximum_frames - 1` callers) that the dormant-wake set may contain, else 0.
@@ -773,17 +795,24 @@ inline std::uintptr_t lua_call_dormant_wake_candidate(
 	const State* state,
 	IsFunction&& is_function,
 	const LuaCallAddressSet& dormant,
-	std::size_t maximum_frames = 8) noexcept
+	std::size_t maximum_frames = 8,
+	std::size_t call_info_stride = sizeof(*static_cast<const State*>(nullptr)->ci)) noexcept
 {
-	const auto* ci = state->ci;
-	if (ci == nullptr || state->base_ci == nullptr || state->end_ci == nullptr
-		|| ci < state->base_ci || ci >= state->end_ci
-		|| state->stack == nullptr || state->stack_last == nullptr)
+	const auto* const raw_ci = state->ci;
+	const auto* const raw_base = state->base_ci;
+	const auto* const raw_end = state->end_ci;
+	if (raw_ci == nullptr || raw_base == nullptr || raw_end == nullptr
+		|| raw_ci < raw_base || raw_ci >= raw_end
+		|| state->stack == nullptr || state->stack_last == nullptr
+		|| call_info_stride == 0)
 	{
 		return 0;
 	}
-	for (std::size_t depth = 0; depth != maximum_frames; ++depth, --ci)
+	auto addr = reinterpret_cast<std::uintptr_t>(raw_ci);
+	const auto base_addr = reinterpret_cast<std::uintptr_t>(raw_base);
+	for (std::size_t depth = 0; depth != maximum_frames; ++depth)
 	{
+		const auto* const ci = reinterpret_cast<decltype(raw_ci)>(addr);
 		const auto* const slot = ci->func;
 		if (slot != nullptr && slot >= state->stack && slot < state->stack_last
 			&& is_function(static_cast<int>(slot->type)) && slot->value.as_uintptr != 0)
@@ -795,7 +824,8 @@ inline std::uintptr_t lua_call_dormant_wake_candidate(
 				if (proto != 0 && dormant.may_contain(proto)) return proto;
 			}
 		}
-		if (ci == state->base_ci) break;
+		if (addr <= base_addr || addr - base_addr < call_info_stride) break;
+		addr -= call_info_stride;
 	}
 	return 0;
 }
@@ -843,18 +873,21 @@ inline bool lua_call_entry_prefilter_skips(LuaCallEntryVerdict verdict) noexcept
 }
 
 template <typename State, typename Closure, typename IsFunction>
-inline LuaCallEntryVerdict lua_call_entry_prefilter(
+inline LuaCallEntryVerdict lua_call_entry_prefilter_profile(
 	const State* state,
-	bool u44,
+	int profile,
 	IsFunction&& is_function,
 	const LuaCallAddressSet& armed,
-	std::uintptr_t* entered_proto = nullptr) noexcept
+	std::uintptr_t* entered_proto = nullptr,
+	std::size_t call_info_stride = sizeof(*static_cast<const State*>(nullptr)->ci),
+	std::size_t savedpc_offset = 0x18) noexcept
 {
 	if (entered_proto != nullptr) *entered_proto = 0;
 	const auto* const ci = state->ci;
 	if (ci == nullptr || state->base_ci == nullptr || state->end_ci == nullptr
 		|| ci < state->base_ci || ci >= state->end_ci
-		|| state->stack == nullptr || state->stack_last == nullptr)
+		|| state->stack == nullptr || state->stack_last == nullptr
+		|| call_info_stride == 0)
 	{
 		return LuaCallEntryVerdict::undecided;
 	}
@@ -870,10 +903,12 @@ inline LuaCallEntryVerdict lua_call_entry_prefilter(
 	std::uintptr_t code = 0;
 	std::memcpy(&code, reinterpret_cast<const unsigned char*>(proto) + de_proto_code_offset, sizeof(code));
 	if (code < 0x10000 || code % sizeof(std::uint32_t) != 0) return LuaCallEntryVerdict::undecided;
-	if (reinterpret_cast<std::uintptr_t>(ci->savedpc) != code) return LuaCallEntryVerdict::skip_not_fresh;
-	if (ci > state->base_ci)
+	if (read_call_info_savedpc(ci, savedpc_offset) != code) return LuaCallEntryVerdict::skip_not_fresh;
+	const auto ci_addr = reinterpret_cast<std::uintptr_t>(ci);
+	const auto base_addr = reinterpret_cast<std::uintptr_t>(state->base_ci);
+	if (ci_addr > base_addr && ci_addr - base_addr >= call_info_stride)
 	{
-		const auto* const parent = ci - 1;
+		const auto* const parent = reinterpret_cast<decltype(ci)>(ci_addr - call_info_stride);
 		const auto* const parent_slot = parent->func;
 		if (parent_slot != nullptr && parent_slot >= state->stack && parent_slot < state->stack_last
 			&& is_function(static_cast<int>(parent_slot->type)) && parent_slot->value.as_uintptr != 0
@@ -883,12 +918,12 @@ inline LuaCallEntryVerdict lua_call_entry_prefilter(
 			// parent's current instruction is a CALL whose function register
 			// holds this closure. Anything else (a metamethod, an iterator)
 			// is not a CALL and is dispatched here.
-			const auto pc = reinterpret_cast<std::uintptr_t>(parent->savedpc);
+			const auto pc = read_call_info_savedpc(parent, savedpc_offset);
 			if (pc < 0x10000 + sizeof(std::uint32_t) || pc % sizeof(std::uint32_t) != 0)
 				return LuaCallEntryVerdict::undecided;
 			const auto raw = *(reinterpret_cast<const std::uint32_t*>(pc) - 1);
 			DeLuaCallInstruction decoded;
-			if (decode_de_lua_call_instruction(raw, decoded, u44))
+			if (decode_de_lua_call_instruction_profile(raw, decoded, profile))
 			{
 				const auto* const base = parent->base;
 				const auto* const top = parent->top;
@@ -910,5 +945,18 @@ inline LuaCallEntryVerdict lua_call_entry_prefilter(
 	if (entered_proto != nullptr) *entered_proto = proto;
 	return armed.may_contain(proto)
 		? LuaCallEntryVerdict::candidate : LuaCallEntryVerdict::skip_not_armed;
+}
+
+template <typename State, typename Closure, typename IsFunction>
+inline LuaCallEntryVerdict lua_call_entry_prefilter(
+	const State* state,
+	bool u44,
+	IsFunction&& is_function,
+	const LuaCallAddressSet& armed,
+	std::uintptr_t* entered_proto = nullptr) noexcept
+{
+	return lua_call_entry_prefilter_profile<State, Closure>(
+		state, u44 ? 44 : 43, std::forward<IsFunction>(is_function), armed, entered_proto,
+		sizeof(*static_cast<const State*>(nullptr)->ci), 0x18);
 }
 }

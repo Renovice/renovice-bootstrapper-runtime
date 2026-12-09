@@ -344,7 +344,7 @@ bool initialise()
 	gate_enabled.store(true, std::memory_order_release);
 	const auto dispatch = resolve_unique<GfxDispatch>(signature_gfx_dispatch, "GFx hyperlink dispatcher");
 	const auto set_string = resolve_unique<SetStringVariable>(signature_set_string_variable, "SetStringVariable");
-	movie_argument = resolve_unique<MovieArgument>(signature_movie_argument, "movie argument reader");
+	movie_argument = resolve_unique<MovieArgument>(game_version >= GV(45, 0, 0) ? signature_movie_argument_u45 : signature_movie_argument, "movie argument reader");
 	string_argument = resolve_unique<StringArgument>(signature_string_argument, "string argument reader");
 	type_argument = resolve_unique<TypeArgument>(game_version >= GV(44, 0, 0) ? signature_type_argument_u44 : signature_type_argument, "type argument reader");
 	if (dispatch == nullptr || set_string == nullptr || movie_argument == nullptr

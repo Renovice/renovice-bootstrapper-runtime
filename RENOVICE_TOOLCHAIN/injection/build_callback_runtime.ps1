@@ -44,6 +44,20 @@ for ($i = 0; $i -lt $u44Bytes.Length; $i += 16) {
     $last = [Math]::Min($i + 15, $u44Bytes.Length - 1)
     $lines += ('    ' + (($u44Bytes[$i..$last] | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', ') + ',')
 }
+$lines += '};'
+$u45Bytecode = Join-Path $generated 'callback_runtime.u45.lua_B'
+$shortU45Bytecode = Join-Path $scratch 'callback_runtime.u45.lua_B'
+& (Join-Path $toolchain 'derecomp.exe') recompile-u45 $shortSource $shortU45Bytecode
+if ($LASTEXITCODE) { throw 'U45 helper compilation failed' }
+& (Join-Path $toolchain 'derecomp.exe') de-roundtrip $shortU45Bytecode
+if ($LASTEXITCODE) { throw 'U45 helper container roundtrip failed' }
+Copy-Item -LiteralPath $shortU45Bytecode -Destination $u45Bytecode -Force
+$u45Bytes = [IO.File]::ReadAllBytes($u45Bytecode)
+$lines += 'inline constexpr unsigned char callback_runtime_bytecode_u45[]{'
+for ($i = 0; $i -lt $u45Bytes.Length; $i += 16) {
+    $last = [Math]::Min($i + 15, $u45Bytes.Length - 1)
+    $lines += ('    ' + (($u45Bytes[$i..$last] | ForEach-Object { '0x{0:x2}' -f $_ }) -join ', ') + ',')
+}
 $lines += '};', '}'
 $content = ($lines -join "`n") + "`n"
 $header = Join-Path $repo 'renovice\callback_runtime_bytecode.hpp'

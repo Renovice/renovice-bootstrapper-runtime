@@ -139,7 +139,7 @@ foreach ($marker in @(
     'context->callback_method',
     '!injected_interrupt_contract_ready',
     'protected_call(',
-    'ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);',
+    'ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());',
     'result.admitted && result.restored && result.status == 0',
     'context.completed && context.passed'
 )) {

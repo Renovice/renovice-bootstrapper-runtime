@@ -2,7 +2,11 @@
 	"min_gv_for_tls": { "$gv": "25.0.0" },
 	"min_gv_for_overlay": { "$gv": "33.0.0" }, // Overlay is not working greatly in U15, U22.13.4.
 	"min_gv_for_scripting": { "$gv": "33.0.0" },
-	"toonew": { "$gv": "45.0.0" },
+	"toonew": { "$gv": "46.0.0" },
+    "supported_builds_45": ["2026.12.08.23.26"],
+    "supported_client_sha256_45": [
+		"c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c", // 45.0.0 Tau (2026.12.08.23.26)
+	],
     // 2026.09.28.13.06 = Hotfix 44.0.2. Every version44 signature, the native-name seed, the Luau
     // dispatch body and all 14 bound stock modules were re-verified against it (2026-09-29).
     "supported_builds_44": ["2026.09.24.13.29", "2026.09.28.13.06", "2026.09.30.14.45", "2026.10.06.16.12", "2026.10.08.13.05", "2026.10.22.13.12", "2026.10.28.09.54"],

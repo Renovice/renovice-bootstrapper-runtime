@@ -40,6 +40,8 @@ using FlashShutdown = void(*)(void* object);
 // verify_client_44 scans exactly what is resolved here.
 inline constexpr const char* signature_protected_call =
 	"48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 45 33 D2 41 8B F0 44 8B DA";
+inline constexpr const char* signature_protected_call_u45 =
+	"48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 41 56 48 83 EC 40 44 8D 72 01 49 63 F1 41 8B E8 48 8B D9";
 inline constexpr const char* signature_raw_protected_run =
 	"40 53 48 81 EC 60 01 00 00 48 8B 05 ? ? ? ? 48 33 C4 48 89 84 24 50 01 00 00 48 8B 41 18 48 89 54 24 30";
 // Exact pinned luaD_throw at RVA 0x991C90 in
@@ -47,6 +49,8 @@ inline constexpr const char* signature_raw_protected_run =
 // It writes the unchanged status to errorjmp+8 and longjmps errorjmp+0x10.
 inline constexpr const char* signature_vm_throw =
 	"48 83 EC 28 48 8B 41 18 4C 8B C1 48 8B 88 B8 04 00 00 48 85 C9 74 12 89 51 08 48 83 C1 10 BA 01 00 00 00";
+inline constexpr const char* signature_vm_throw_u45 =
+	"48 83 EC 28 48 8B 41 18 4C 8B C1 48 8B 88 38 06 00 00 48 85 C9 74 12 89 51 08 48 83 C1 10 BA 01 00 00 00";
 inline constexpr const char* signature_flash_shutdown =
 	"48 89 5C 24 20 57 48 83 EC 20 48 8B 81 C8 00 00 00 48 8B D9 48 83 38 00 0F 84 ? ? ? ? 48 8B 41 10 48 89 6C 24 38 48 8D 2D ? ? ? ? 48 3B C5 74 0A 83 78 0C 01 0F 87 ? ? ? ?";
 
@@ -87,14 +91,15 @@ bool capture_raw_vm_frame(
 	const auto frame_begin = reinterpret_cast<std::uintptr_t>(state->base_ci);
 	const auto frame_end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	const auto current_frame = reinterpret_cast<std::uintptr_t>(state->ci);
+	const auto frame_stride = luau_call_info_size();
 	if (frame_end < frame_begin || current_frame < frame_begin
 		|| current_frame >= frame_end
-		|| sizeof(luau_CallInfo) > frame_end - current_frame)
+		|| frame_stride > frame_end - current_frame)
 	{
 		return false;
 	}
 	const auto frame_offset = current_frame - frame_begin;
-	if (frame_offset % sizeof(luau_CallInfo) != 0) return false;
+	if (frame_offset % frame_stride != 0) return false;
 
 	snapshot.intop_offset = luau_savestack(state, state->intop);
 	snapshot.outtop_offset = luau_savestack(state, state->outtop);
@@ -130,10 +135,11 @@ bool restore_raw_vm_frame(
 	const auto frame_offset = static_cast<std::uintptr_t>(snapshot.frame_offset);
 	const auto frame_top_bytes = static_cast<std::uintptr_t>(
 		snapshot.frame_top_offset);
+	const auto frame_stride = luau_call_info_size();
 	if (intop_bytes > stack_bytes || outtop_bytes > stack_bytes
 		|| frame_top_bytes > stack_bytes || frame_offset > frame_bytes
-		|| frame_offset % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > frame_bytes - frame_offset)
+		|| frame_offset % frame_stride != 0
+		|| frame_stride > frame_bytes - frame_offset)
 	{
 		return false;
 	}
@@ -568,11 +574,15 @@ bool initialise(bool exact_supported_build) noexcept
 				"locked-dispatcher-epilogue")
 			: soup::Pointer{};
 		const auto pcall = resolve_unique(
-			range, signature_protected_call, "protected-call");
+			range,
+			game_version >= GV(45, 0, 0) ? signature_protected_call_u45 : signature_protected_call,
+			"protected-call");
 		const auto raw_pcall = resolve_unique(
 			range, signature_raw_protected_run, "raw-protected-run");
 		const auto throw_error = resolve_unique(
-			range, signature_vm_throw, "vm-throw");
+			range,
+			game_version >= GV(45, 0, 0) ? signature_vm_throw_u45 : signature_vm_throw,
+			"vm-throw");
 		const auto shutdown = resolve_unique(
 			range, signature_flash_shutdown, "flash-shutdown");
 		if (!enter || !leave || !dispatcher || !dispatcher_epilogue || !pcall

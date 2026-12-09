@@ -12,6 +12,8 @@ inline constexpr char signature_gc_barrierback_u43[] =
 // publishes the copied TValue at L->top. The caller reserves one slot first.
 inline constexpr char signature_lua_pushvalue_u43[] =
     "48 89 5C 24 08 57 48 83 EC 20 F6 41 01 04 48 8B D9 48 63 FA 74 0C 4C 8D 41 68 48 8B D1 E8 ? ? ? ? 85 FF 7E 24 48 8B 53 10 48 8D 43 08";
+inline constexpr char signature_lua_pushvalue_u45[] =
+    "48 89 5C 24 08 57 48 83 EC 20 F6 41 01 04 48 8B D9 48 63 FA 74 0C 4C 8D 41 68 48 8B D1 E8 ? ? ? ? 85 FF 7E 24 48 8B 53 10 4C 8D 43 08";
 inline constexpr std::uint8_t native_gc_black_mask_u43 = 4;
 
 // Value is copied before reservation: reservation may relocate its source slot.

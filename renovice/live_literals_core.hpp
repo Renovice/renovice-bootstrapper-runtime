@@ -224,9 +224,18 @@ inline bool only_fields(const settings::json::Value& object, std::initializer_li
 	return true;
 }
 
-inline std::string parse_site(const settings::json::Value& value, patch::Site& site)
+inline unsigned char loadn_opcode_for_build(std::string_view build) noexcept
+{
+	if (build.rfind("45.", 0) == 0) return patch::u45_loadn_opcode;
+	if (build.size() >= 8 && build[4] == '.' && build[7] == '.' && build.substr(0, 8) >= "2026.12.")
+		return patch::u45_loadn_opcode;
+	return patch::u44_loadn_opcode;
+}
+
+inline std::string parse_site(const settings::json::Value& value, patch::Site& site, unsigned char loadn_op = patch::u44_loadn_opcode)
 {
 	if (!value.is_object()) return "site-not-object";
+	site.loadn_opcode = loadn_op;
 	std::string unknown;
 	if (!only_fields(value, {"kind", "offset", "expected", "register", "rewrites_instruction", "constant_gate",
 		"numerator", "denominator", "inverse", "value_offset"}, unknown))
@@ -291,7 +300,7 @@ inline std::string parse_site(const settings::json::Value& value, patch::Site& s
 	return {};
 }
 
-inline std::string parse_drive(const settings::json::Value& value, Drive& drive)
+inline std::string parse_drive(const settings::json::Value& value, Drive& drive, unsigned char loadn_op = patch::u44_loadn_opcode)
 {
 	if (!value.is_object()) return "drive-not-object";
 	std::string unknown;
@@ -318,7 +327,7 @@ inline std::string parse_drive(const settings::json::Value& value, Drive& drive)
 	for (const auto& item : sites->items)
 	{
 		patch::Site site;
-		if (auto error = parse_site(item, site); !error.empty()) return error + " row=" + drive.row;
+		if (auto error = parse_site(item, site, loadn_op); !error.empty()) return error + " row=" + drive.row;
 		if (const auto error = patch::stock_error(site, drive.row_stock); error != patch::Error::None)
 			return std::string(patch::error_text(error)) + " row=" + drive.row + " offset=" + std::to_string(site.offset);
 		drive.sites.push_back(site);
@@ -351,6 +360,7 @@ inline std::string parse_recipes(std::string_view text, std::string_view expecte
 	if (build == nullptr || !build->is_string() || !settings::valid_text(build->text, settings::maximum_text_length, false))
 		return "recipe-build-invalid";
 	out.build = build->text;
+	const unsigned char loadn_op = detail::loadn_opcode_for_build(out.build);
 	const auto* modules = root.find("modules");
 	if (modules == nullptr || !modules->is_object() || modules->members.empty()) return "recipe-modules-invalid";
 	if (modules->members.size() > maximum_modules) return "recipe-too-many-modules";
@@ -430,7 +440,7 @@ inline std::string parse_recipes(std::string_view text, std::string_view expecte
 		for (const auto& item : drives->items)
 		{
 			Drive drive;
-			if (auto error = detail::parse_drive(item, drive); !error.empty()) return "recipe-" + error + where;
+			if (auto error = detail::parse_drive(item, drive, loadn_op); !error.empty()) return "recipe-" + error + where;
 			if (drive.module == 0) drive.module = recipe.module;
 			const ModuleRecipe* drive_owner = out.module(drive.module);
 			if (drive_owner == nullptr) return "recipe-drive-module-not-declared row=" + drive.row + where;
@@ -468,7 +478,8 @@ inline std::string parse_recipes(std::string_view text, std::string_view expecte
 				const auto& b = drive.sites[n];
 				same = a.kind == b.kind && a.offset == b.offset && a.expected == b.expected && a.reg == b.reg
 					&& a.rewrites_instruction == b.rewrites_instruction && a.inverse == b.inverse
-					&& a.numerator == b.numerator && a.denominator == b.denominator && a.value_offset == b.value_offset;
+					&& a.numerator == b.numerator && a.denominator == b.denominator && a.value_offset == b.value_offset
+					&& a.loadn_opcode == b.loadn_opcode;
 			}
 			if (!same) return "recipe-row-sites-disagree row=" + drive.row;
 		}

@@ -47,6 +47,7 @@
 namespace renovice::live_literal_patch
 {
 inline constexpr unsigned char u44_loadn_opcode = 0x08u;
+inline constexpr unsigned char u45_loadn_opcode = 0x59u;
 inline constexpr unsigned char native_number_tag = 0x02u;
 inline constexpr double loadn_minimum = -32768.0;
 inline constexpr double loadn_maximum = 32767.0;
@@ -69,6 +70,7 @@ struct Site
 	double numerator = 1.0;
 	double denominator = 1.0;
 	double value_offset = 0.0;  // R11 coupled site (0 = plain site)
+	unsigned char loadn_opcode = u44_loadn_opcode;
 };
 
 enum class Error : std::uint8_t
@@ -148,7 +150,7 @@ inline Error encode(const Site& site, double value, std::array<unsigned char, 8>
 		return Error::None;
 	}
 	const int whole = static_cast<int>(exact);
-	out[0] = u44_loadn_opcode;
+	out[0] = site.loadn_opcode;
 	out[1] = site.reg;
 	out[2] = static_cast<unsigned char>(whole & 0xFF);
 	out[3] = static_cast<unsigned char>((whole >> 8) & 0xFF);
@@ -162,7 +164,7 @@ inline Error shape_error(const Site& site) noexcept
 	if (site.kind != SiteKind::Loadn) return Error::None;
 	// A LOADN preimage must load the recorded register; any other preimage is
 	// admissible only as a flagged, separately verified rewrite into LOADN.
-	const bool loadn = site.expected[0] == u44_loadn_opcode;
+	const bool loadn = site.expected[0] == site.loadn_opcode;
 	if (loadn ? site.expected[1] != site.reg : !site.rewrites_instruction) return Error::NotLoadnOfRegister;
 	return Error::None;
 }
@@ -182,7 +184,7 @@ inline double preimage_operand(const Site& site, bool& known) noexcept
 		known = true;
 		return std::bit_cast<double>(bits);
 	}
-	if (site.expected[0] != u44_loadn_opcode) return 0.0;
+	if (site.expected[0] != site.loadn_opcode) return 0.0;
 	known = true;
 	return static_cast<double>(static_cast<std::int16_t>(
 		static_cast<std::uint16_t>(site.expected[2] | (static_cast<unsigned>(site.expected[3]) << 8))));

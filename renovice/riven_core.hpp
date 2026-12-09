@@ -42,6 +42,8 @@ inline constexpr char signature_set_string_variable[] =
 inline constexpr char signature_movie_argument[] =
 	"40 53 48 83 EC 20 48 8B 41 10 48 8B D9 48 8B 10 48 8B 42 18 48 "
 	"8B 00 48 85 C0 74 ? 48 83 C4 20 5B C3 48 8D 15 ? ? ? ? E8 ? ? ? ? 48 8B";
+inline constexpr char signature_movie_argument_u45[] =
+	"48 83 EC 28 48 8B 41 10 48 8B 10 48 8B 42 18 48 8B 00 48 85 C0 74 05 48 83 C4 28 C3 E8";
 inline constexpr char signature_string_argument[] =
 	"48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B 41 10 48 8B "
 	"D9 48 63 FA 48 8B F7 48 C1 E6 04 48 83 C6 F0 48 03 C6 8B 48 0C "

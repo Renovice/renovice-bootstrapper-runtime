@@ -78,7 +78,7 @@ $invoke = Get-Region `
     'std::string shared_callback_error_details(' `
     'shared callback outer orchestrator'
 foreach ($marker in @(
-    'ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);',
+    'ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());',
     'de_vm_authority::run_current_vm_protected(',
     'outcome.admitted = protected_result.admitted;',
     'outcome.restored = protected_result.restored;',

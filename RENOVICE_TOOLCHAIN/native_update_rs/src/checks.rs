@@ -30,8 +30,10 @@ const FILE_FEATURES: [(&str, &str); 13] = [
 
 const NAME_HASH_FUNCTION: &str = "B8 ? ? ? ? 48 85 D2 74 ? 66 0F 1F 44 00 00 44 0F B6 01 48 8D 49 01 44 33 C0 41 69 C0 93 01 00 01 48 83 EA 01 75 ? F7 D0 C1 C0 11 C3";
 const UNDUMP: &str = "40 53 55 56 57 41 55 41 56 41 57 48 81 EC F0 01 00 00 48 8B 05 ? ? ? ? 48 33";
+const UNDUMP_U45: &str = "40 53 55 56 57 41 54 41 55 41 56 48 81 EC 20 02 00 00 48 8B 05 ? ? ? ? 48 33 C4";
 const PROFILE_DIR: &str = "40 55 53 56 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 ? ? ? ? 48 8D 99 ? ? ? ? 48 8B F1";
 const PROFILE_DIR_PIN: u32 = 0x2B8;
+const PROFILE_DIR_PIN_U45: u32 = 0x2B0;
 
 fn feature_for(path: &str) -> &'static str {
     for (prefix, feat) in FILE_FEATURES {
@@ -161,7 +163,7 @@ impl<'a> Checker<'a> {
             .and_then(|v| v.as_str())
             .unwrap_or("0")
             .to_string();
-        let family = if gvn >= 440000 { 44 } else { 43 };
+        let family = if gvn >= 450000 { 45 } else if gvn >= 440000 { 44 } else { 43 };
         self.build_label = label.clone();
         self.game_version = gv.clone();
         self.game_version_n = gvn;
@@ -172,7 +174,7 @@ impl<'a> Checker<'a> {
         let re_lbl = Regex::new(r"^\d{4}\.\d{2}\.\d{2}\.\d{2}\.\d{2}$").unwrap();
         let ok = re_lbl.is_match(&label) && gv.is_some();
         let below = gvn < gv2n(&toonew);
-        let family_ok = (440000..450000).contains(&gvn);
+        let family_ok = (440000..460000).contains(&gvn);
         let good = ok && below && family_ok;
         self.items.push(json!({
             "id": "build.identity",
@@ -455,7 +457,12 @@ impl<'a> Checker<'a> {
 
     fn check_lua_calls(&mut self) -> Result<(), String> {
         let text = self.src.text("renovice/injected_interrupt_budget.hpp")?;
-        let inc = cpp_string(&text, "signature_interrupt_increment_u43")?;
+        let inc = if self.family >= 45 {
+            cpp_string(&text, "signature_interrupt_increment_u45")
+                .or_else(|_| cpp_string(&text, "signature_interrupt_increment_u43"))?
+        } else {
+            cpp_string(&text, "signature_interrupt_increment_u43")?
+        };
         let guard = cpp_string(&text, "signature_interrupt_guard_u43")?;
         let feature = "luaCalls before-hooks: Missions values, mission target addons (every luaCalls hook)";
         let (_, leaf) = self.find_sig("renovice/injected_interrupt_budget", &inc);
@@ -684,7 +691,14 @@ impl<'a> Checker<'a> {
             }));
             return;
         };
-        let (reg_opt, ev, fail, ranges) = engine_params::relocate(self.ref_img, self.new_img, &prev, &self.rel);
+        let (reg_opt, ev, fail, ranges) = engine_params::relocate(
+            self.ref_img,
+            self.new_img,
+            &prev,
+            &self.rel,
+            self.seed,
+            self.family,
+        );
         for r in &ranges {
             let ok = matches!(r.status.as_str(), "exact" | "masked" | "masked+callee" | "table");
             let st = if !ok {
@@ -747,8 +761,9 @@ impl<'a> Checker<'a> {
     }
 
     fn check_undump(&mut self) {
-        let raw = self.new_img.scan_file(UNDUMP);
-        let mapped = self.new_img.scan(UNDUMP, Some(3), 0, None);
+        let pat = if self.family >= 45 { UNDUMP_U45 } else { UNDUMP };
+        let raw = self.new_img.scan_file(pat);
+        let mapped = self.new_img.scan(pat, Some(3), 0, None);
         let ok = raw.len() == 1 && mapped.len() == 1;
         if ok {
             self.facts.insert("undump".into(), json!({"raw": raw[0], "rva": mapped[0]}));
@@ -801,9 +816,10 @@ impl<'a> Checker<'a> {
     }
 
     fn check_profile_dir(&mut self) {
+        let pin = if self.family >= 45 { PROFILE_DIR_PIN_U45 } else { PROFILE_DIR_PIN };
         let hits = self.new_img.scan(PROFILE_DIR, Some(3), 0, None);
         let value = if hits.len() == 1 { Some(self.new_img.u32(hits[0] + 0x27)) } else { None };
-        let ok = value == Some(PROFILE_DIR_PIN);
+        let ok = value == Some(pin);
         self.items.push(json!({
             "id": "verifier.profile_dir_pin", "kind": "verifier-row",
             "feature": "Offline client certification (profile-dir pin)",
@@ -813,7 +829,7 @@ impl<'a> Checker<'a> {
                 "matches={} displacement={:?} (verify_client_44.cpp pins 0x{:x}; the runtime reads it from code)",
                 hits.len(),
                 value.map(|v| format!("0x{:x}", v)),
-                PROFILE_DIR_PIN
+                pin
             )],
             "reason": if ok { "" } else { "verify_client_44.cpp profile-dir pin differs (runtime unaffected)" }
         }));

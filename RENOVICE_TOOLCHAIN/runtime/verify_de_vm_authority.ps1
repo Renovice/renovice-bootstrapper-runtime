@@ -160,7 +160,7 @@ foreach ($marker in @(
     'bool capture_raw_vm_frame(',
     'state->intop > state->outtop',
     'state->outtop > state->ci->top',
-    'frame_offset % sizeof(luau_CallInfo) != 0',
+    'frame_offset % frame_stride != 0',
     'bool restore_raw_vm_frame(',
     'state->ci = frame;',
     'state->intop = luau_restorestack(state, snapshot.intop_offset);',
@@ -366,7 +366,7 @@ $protectedOperation = Get-Region $bridge `
     'protected game VM operation'
 foreach ($marker in @(
     '!valid_game_vm_stack_window(state)',
-    '(current_frame - frame_begin) % sizeof(luau_CallInfo) != 0',
+    '(current_frame - frame_begin) % frame_stride != 0',
     'state->stack_last - state->outtop < required',
     'state->ci->top - state->outtop < required',
     'push_host_closure(state)'

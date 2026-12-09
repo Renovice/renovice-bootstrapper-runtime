@@ -133,6 +133,71 @@ static_assert(offsetof(luau_CallInfo, nresults) == 0x20);
 static_assert(offsetof(luau_CallInfo, flags) == 0x24);
 #endif
 
+// U45 (2026.12.08.23.26) inserted a cached Proto* at +0x18, widening CallInfo
+// from 0x28 to 0x30 and shifting savedpc/nresults/flags by +8. Base/func/top
+// remain at +0x00/+0x08/+0x10 in both layouts.
+struct luau_CallInfo_45
+{
+	luau_StkId base;
+	luau_StkId func;
+	luau_StkId top;
+	void* proto;
+	const std::uint32_t* savedpc;
+	int nresults;
+	unsigned int flags;
+};
+#if SOUP_BITS == 64
+static_assert(sizeof(luau_CallInfo_45) == 0x30);
+static_assert(offsetof(luau_CallInfo_45, base) == 0x00);
+static_assert(offsetof(luau_CallInfo_45, func) == 0x08);
+static_assert(offsetof(luau_CallInfo_45, top) == 0x10);
+static_assert(offsetof(luau_CallInfo_45, proto) == 0x18);
+static_assert(offsetof(luau_CallInfo_45, savedpc) == 0x20);
+static_assert(offsetof(luau_CallInfo_45, nresults) == 0x28);
+static_assert(offsetof(luau_CallInfo_45, flags) == 0x2c);
+#endif
+
+inline std::size_t luau_call_info_size() noexcept
+{
+	return game_version >= GV(45, 0, 0) ? sizeof(luau_CallInfo_45) : sizeof(luau_CallInfo);
+}
+
+inline std::size_t luau_call_info_savedpc_offset() noexcept
+{
+	return game_version >= GV(45, 0, 0) ? offsetof(luau_CallInfo_45, savedpc) : offsetof(luau_CallInfo, savedpc);
+}
+
+inline const std::uint32_t* luau_call_info_savedpc(const luau_CallInfo* ci) noexcept
+{
+	return game_version >= GV(45, 0, 0)
+		? reinterpret_cast<const luau_CallInfo_45*>(ci)->savedpc
+		: ci->savedpc;
+}
+
+inline int luau_call_info_nresults(const luau_CallInfo* ci) noexcept
+{
+	return game_version >= GV(45, 0, 0)
+		? reinterpret_cast<const luau_CallInfo_45*>(ci)->nresults
+		: ci->nresults;
+}
+
+inline unsigned int luau_call_info_flags(const luau_CallInfo* ci) noexcept
+{
+	return game_version >= GV(45, 0, 0)
+		? reinterpret_cast<const luau_CallInfo_45*>(ci)->flags
+		: ci->flags;
+}
+
+inline std::uint8_t luau_proto_gc_tag() noexcept
+{
+	return game_version >= GV(45, 0, 0) ? 15u : 12u;
+}
+
+inline int luau_bytecode_profile() noexcept
+{
+	return game_version >= GV(45, 0, 0) ? 45 : (game_version >= GV(44, 0, 0) ? 44 : 43);
+}
+
 #define luau_savestack(L, p) ((char*)(p) - (char*)L->stack)
 #define luau_restorestack(L, n) ((luau_TValue*)((char*)L->stack + (n)))
 
@@ -154,6 +219,14 @@ struct luau_State
 	PAD(0x48, 0x68) luau_GCObject* gclist;
 	PAD(0x70, 0x88) std::uint32_t interrupt_count;
 	PAD(0x8C, 0x90);
+
+	// U45 (2026.12.08.23.26) shifted lua_State::interrupt_count from +0x88 to +0x90.
+	[[nodiscard]] std::uint32_t& interrupt_count_ref() noexcept
+	{
+		return game_version >= GV(45, 0, 0)
+			? *reinterpret_cast<std::uint32_t*>(reinterpret_cast<std::uintptr_t>(this) + 0x90)
+			: interrupt_count;
+	}
 
 	luau_TValue* getValue(int idx)
 	{

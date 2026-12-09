@@ -155,7 +155,7 @@ foreach ($marker in @(
     'std::vector<luau_TValue> stock_upvalues;',
     'std::vector<luau_TValue> candidate_arguments(arguments.size());',
     'ScopedVmApiFrame frame_capacity(state);',
-    'ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count);',
+    'ScopedInjectedInterruptBudget interrupt_budget(state->interrupt_count_ref());',
     'de_vm_authority::run_current_vm_protected(',
     '!protected_result.restored',
     'state->intop = luau_restorestack(state, original_intop_offset);',

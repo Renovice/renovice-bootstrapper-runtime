@@ -591,7 +591,10 @@ void record_module(std::uint64_t key, const void* vm, const void* root_proto) no
 			return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), output, size, &copied)
 				&& copied == size;
 		};
-		const auto graph = injection::collect_target_proto_graph_u43(reinterpret_cast<std::uintptr_t>(root_proto), reader);
+		const auto* const reg = registration.load(std::memory_order_acquire);
+		const std::uint8_t gc_tag = reg != nullptr ? reg->layout.proto_gc_tag : 12u;
+		const auto graph = injection::collect_target_proto_graph_u43(
+			reinterpret_cast<std::uintptr_t>(root_proto), reader, 4096, 256, gc_tag);
 		ModuleIdentity module;
 		module.key = key;
 		module.vm = reinterpret_cast<std::uintptr_t>(vm);

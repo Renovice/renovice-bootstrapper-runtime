@@ -217,10 +217,11 @@ bool valid_game_vm_stack_window(const luau_State* state) noexcept
 	const auto frame_begin = reinterpret_cast<std::uintptr_t>(state->base_ci);
 	const auto frame = reinterpret_cast<std::uintptr_t>(state->ci);
 	const auto frame_end = reinterpret_cast<std::uintptr_t>(state->end_ci);
+	const auto frame_stride = luau_call_info_size();
 	if (frame_begin > frame || frame >= frame_end
-		|| (frame - frame_begin) % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > frame_end - frame
-		|| !readable_game_vm_memory(state->ci, sizeof(luau_CallInfo))
+		|| (frame - frame_begin) % frame_stride != 0
+		|| frame_stride > frame_end - frame
+		|| !readable_game_vm_memory(state->ci, frame_stride)
 		|| state->ci->top == nullptr)
 	{
 		return false;
@@ -282,13 +283,14 @@ bool resolve_game_vm_target_window(
 		operation.target_frame_offset);
 	const auto frame_top_offset = static_cast<std::uintptr_t>(
 		operation.target_frame_top_offset);
+	const auto frame_stride = luau_call_info_size();
 	if (base_offset > stack_bytes || top_offset > stack_bytes
 		|| frame_top_offset > stack_bytes || frame_offset > frame_bytes
 		|| base_offset % sizeof(luau_TValue) != 0
 		|| top_offset % sizeof(luau_TValue) != 0
 		|| frame_top_offset % sizeof(luau_TValue) != 0
-		|| frame_offset % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > frame_bytes - frame_offset)
+		|| frame_offset % frame_stride != 0
+		|| frame_stride > frame_bytes - frame_offset)
 	{
 		return false;
 	}
@@ -296,7 +298,7 @@ bool resolve_game_vm_target_window(
 	target_top = luau_restorestack(state, operation.target_outtop_offset);
 	target_frame = reinterpret_cast<luau_CallInfo*>(
 		reinterpret_cast<char*>(state->base_ci) + frame_offset);
-	if (!readable_game_vm_memory(target_frame, sizeof(*target_frame))
+	if (!readable_game_vm_memory(target_frame, frame_stride)
 		|| target_frame->top != luau_restorestack(
 			state, operation.target_frame_top_offset))
 	{
@@ -527,10 +529,11 @@ bool run_protected_game_vm_operation(
 	const auto frame_begin = reinterpret_cast<std::uintptr_t>(state->base_ci);
 	const auto frame_end = reinterpret_cast<std::uintptr_t>(state->end_ci);
 	const auto current_frame = reinterpret_cast<std::uintptr_t>(state->ci);
+	const auto frame_stride = luau_call_info_size();
 	if (frame_end < frame_begin || current_frame < frame_begin
 		|| current_frame >= frame_end
-		|| (current_frame - frame_begin) % sizeof(luau_CallInfo) != 0
-		|| sizeof(luau_CallInfo) > frame_end - current_frame)
+		|| (current_frame - frame_begin) % frame_stride != 0
+		|| frame_stride > frame_end - current_frame)
 	{
 		copy_protected_game_vm_error(operation, nullptr, nullptr,
 			"invalid current game VM CallInfo");

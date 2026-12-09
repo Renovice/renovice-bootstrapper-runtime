@@ -211,6 +211,25 @@ void part1_core()
 	c.site.offset = 6;
 	check(patch::apply(body.data(), body.size(), {a, c}, result, failed) != patch::Error::None && result.empty(),
 		"core: overlapping or unverified patches fail closed (no output)");
+	// U45 LOADN opcode (0x59) support + build selection.
+	check(ll::detail::loadn_opcode_for_build("2026.10.28.09.54") == patch::u44_loadn_opcode
+		&& ll::detail::loadn_opcode_for_build("2026.12.08.23.26") == patch::u45_loadn_opcode,
+		"core: build-selected LOADN opcode (U44=0x08, U45=0x59)");
+	patch::Site u45_site = loadn(4, 18, 240);
+	u45_site.loadn_opcode = patch::u45_loadn_opcode;
+	u45_site.expected[0] = patch::u45_loadn_opcode;
+	check(patch::shape_error(u45_site) == patch::Error::None
+		&& patch::stock_error(u45_site, 240.0) == patch::Error::None
+		&& patch::encode(u45_site, 60.0, out) == patch::Error::None
+		&& out[0] == patch::u45_loadn_opcode && out[1] == 18 && out[2] == 60 && out[3] == 0,
+		"core: U45 LOADN (0x59) preimage + encode");
+	patch::Site u45_rewrite = u45_site;
+	u45_rewrite.rewrites_instruction = true;
+	u45_rewrite.expected = {0x1e, 18, 0x3f, 0x00, 0, 0, 0, 0};
+	check(patch::shape_error(u45_rewrite) == patch::Error::None
+		&& patch::encode(u45_rewrite, 12.0, out) == patch::Error::None
+		&& out[0] == patch::u45_loadn_opcode && out[1] == 18 && out[2] == 12 && out[3] == 0,
+		"core: U45 rewrites_instruction emits 0x59 LOADN");
 }
 
 // ---------------------------------------------------------------------------

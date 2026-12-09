@@ -23,7 +23,7 @@ $repo = Split-Path -Parent $toolchainDir
 . (Join-Path $toolchainDir 'gate_paths.ps1')
 $scratch = Get-GateScratch $repo 'live-literals'
 $fixtureDir = Join-Path $replacementsDir 'fixtures\live_literals'
-$coreSha = '35dc0681fb8ea7485e43adf01eb193a0ca86bcedce6c07fb7a36db09fe562999'
+$coreSha = 'b1de45f59db5e02ff49208999abb6fff678409ea8c9a8a61686a716275b4e4dc'
 
 function Require([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "LIVE LITERALS GATE FAIL: $Message" }

@@ -156,7 +156,7 @@ Require (Before $dispatch 'restore_stock();' 'retire_lua_call_slot(') 'a failed 
 $native = Get-Region $injection 'enum class NativeCallPhaseLeafStage' 'bool dispatch_native_call_phase(' 'nativeCalls leaf'
 Require ($native.IndexOf('lua_call_before_leaf_retire_signal', [StringComparison]::Ordinal) -lt 0 -and $native.IndexOf('retire_signals', [StringComparison]::Ordinal) -lt 0 -and $native.IndexOf('retire_all', [StringComparison]::Ordinal) -lt 0) 'other hooks: the nativeCalls leaf does not interpret either sentinel'
 Require ([regex]::Matches($injection, [regex]::Escape('retire_lua_call_slot(state, call,')).Count -eq 1) 'other hooks: retirement is reachable only from the luaCalls.before dispatch'
-Require ([regex]::Matches($injection, [regex]::Escape('lua_call_before_prefilter<')).Count -eq 1) 'other hooks: the S2 prefilter is used only by the luaCalls.before interrupt observer'
+Require ([regex]::Matches($injection, [regex]::Escape('lua_call_before_prefilter_profile<')).Count -eq 1) 'other hooks: the S2 prefilter is used only by the luaCalls.before interrupt observer'
 $nativeDispatch = Get-Region $injection 'bool dispatch_native_call_phase(' 'std::uint32_t de_luau_interrupt_increment_detour(' 'nativeCalls dispatch'
 $damageDispatch = Get-Region $injection 'void damage_callback_install_protected_leaf(' 'enum class LuaCallBeforeLeafStage' 'damage callback install and dispatch'
 foreach ($forbidden in @('lua_before_armed_prototypes', 'lua_call_dormant', 'lua_call_before_prefilter', 'retire_lua_call_slot', 'lua_before_retire')) {
@@ -164,10 +164,10 @@ foreach ($forbidden in @('lua_before_armed_prototypes', 'lua_call_dormant', 'lua
 }
 
 # R4 S2: prefilter placement and armed-set publication.
-Require (Before $interrupt 'if (!lua_before_provider_fast_gate.load(std::memory_order_acquire))' 'lua_call_before_prefilter<luau_State, luau_Closure>(') 'S2: the prefilter runs only while the gate is open'
-Require (Before $interrupt '|| lua_call_hook_running)' 'lua_call_before_prefilter<luau_State, luau_Closure>(') 'S2: the prefilter runs after the re-entrancy check'
-Require (Before $interrupt 'lua_call_before_prefilter<luau_State, luau_Closure>(' 'exact_current_lua_instruction(state, raw_instruction)') 'S2: the prefilter runs before the first IsBadReadPtr probe (exact_current_lua_instruction)'
-Require (Before $interrupt 'lua_call_before_prefilter<luau_State, luau_Closure>(' 'acquire_target_execution_snapshot()') 'S2: the prefilter runs before the snapshot lease and the owner search'
+Require (Before $interrupt 'if (!lua_before_provider_fast_gate.load(std::memory_order_acquire))' 'lua_call_before_prefilter_profile<luau_State, luau_Closure>(') 'S2: the prefilter runs only while the gate is open'
+Require (Before $interrupt '|| lua_call_hook_running)' 'lua_call_before_prefilter_profile<luau_State, luau_Closure>(') 'S2: the prefilter runs after the re-entrancy check'
+Require (Before $interrupt 'lua_call_before_prefilter_profile<luau_State, luau_Closure>(' 'exact_current_lua_instruction(state, raw_instruction)') 'S2: the prefilter runs before the first IsBadReadPtr probe (exact_current_lua_instruction)'
+Require (Before $interrupt 'lua_call_before_prefilter_profile<luau_State, luau_Closure>(' 'acquire_target_execution_snapshot()') 'S2: the prefilter runs before the snapshot lease and the owner search'
 Require ($interrupt.Contains('if (lua_call_prefilter_skips(')) 'S2: only a proven miss returns early; candidate and undecided continue on the validated path'
 Require (Before $refresh 'lua_before_armed_prototypes.begin();' 'lua_before_armed_prototypes.insert(slot.address);') 'S2: the armed set is rebuilt from the published snapshot on every gate refresh'
 Require ($refresh.Contains('slot.slot >= lua_call_retire_max_prototypes') -and $refresh.Contains('((retired >> slot.slot) & 1ull) == 0')) 'S2: the set holds every armed or never-retirable declared slot (no false negative)'
@@ -196,15 +196,15 @@ Require (Before $detour 'note_lua_call_dormant_execution(state);' 'reinterpret_c
 # entered by its level ScriptTrigger, never by a Lua CALL, so the interrupt
 # observer alone could not dispatch any entry-template row.
 $nativeEntry = Get-Region $injection 'void observe_native_entry_lua_call(luau_State* state) noexcept' '// S4 execution evidence.' 'native-entry observer'
-Require (Before $nativeEntry 'if (!lua_before_provider_fast_gate.load(std::memory_order_acquire)) return;' 'lua_call_entry_prefilter<luau_State, luau_Closure>(') 'R13: the native-entry rule runs only while the gate is open (one atomic load otherwise)'
-Require (Before $nativeEntry '|| lua_call_hook_running)' 'lua_call_entry_prefilter<luau_State, luau_Closure>(') 'R13: no dispatch from inside a dispatch (re-entrancy check first)'
-Require (Before $nativeEntry 'lua_call_entry_prefilter<luau_State, luau_Closure>(' 'diagnostics::bad_read_ptr(') 'R13: the unit-tested entry rule runs before the first IsBadReadPtr probe'
-Require (Before $nativeEntry 'lua_call_entry_prefilter<luau_State, luau_Closure>(' 'acquire_target_execution_snapshot()') 'R13: the entry rule runs before the snapshot lease'
-Require ($nativeEntry.Contains('if (reinterpret_cast<std::uintptr_t>(info->savedpc) != code) return;')) 'R13: the fresh-frame proof is repeated after the probes (first instruction only)'
+Require (Before $nativeEntry 'if (!lua_before_provider_fast_gate.load(std::memory_order_acquire)) return;' 'lua_call_entry_prefilter_profile<luau_State, luau_Closure>(') 'R13: the native-entry rule runs only while the gate is open (one atomic load otherwise)'
+Require (Before $nativeEntry '|| lua_call_hook_running)' 'lua_call_entry_prefilter_profile<luau_State, luau_Closure>(') 'R13: no dispatch from inside a dispatch (re-entrancy check first)'
+Require (Before $nativeEntry 'lua_call_entry_prefilter_profile<luau_State, luau_Closure>(' 'diagnostics::bad_read_ptr(') 'R13: the unit-tested entry rule runs before the first IsBadReadPtr probe'
+Require (Before $nativeEntry 'lua_call_entry_prefilter_profile<luau_State, luau_Closure>(' 'acquire_target_execution_snapshot()') 'R13: the entry rule runs before the snapshot lease'
+Require ($nativeEntry.Contains('if (reinterpret_cast<std::uintptr_t>(luau_call_info_savedpc(info)) != code) return;')) 'R13: the fresh-frame proof is repeated after the probes (first instruction only)'
 Require ($nativeEntry.Contains('proto_bytes[de_proto_numparams_offset]') -and $nativeEntry.Contains('static_cast<std::size_t>(info->top - info->base)')) 'R13: the arguments are the fixed parameters, bounded by the frame'
 Require (Before $nativeEntry 'target_provider_claims_lua_before(' 'struct ScopedObserverStack') 'R13: the claim check runs before any VM-top write'
 Require (Before $nativeEntry 'struct ScopedObserverStack' 'dispatch_lua_call_phase(state, call, "before", arguments, info->base)') 'R13: the shared dispatch (identity, protected leaf, copy-back, R3/R4 retirement) is used unchanged'
-foreach ($forbidden in @('std::lock_guard', 'std::unique_lock', 'getfield', 'setfield', 'protected_call', 'retire_lua_call_slot', 'lua_call_before_prefilter<')) {
+foreach ($forbidden in @('std::lock_guard', 'std::unique_lock', 'getfield', 'setfield', 'protected_call', 'retire_lua_call_slot', 'lua_call_before_prefilter_profile<')) {
     Require ($nativeEntry.IndexOf($forbidden, [StringComparison]::Ordinal) -lt 0) "R13: the native-entry observer adds no lock, VM call or retirement path of its own: no $forbidden"
 }
 Require ([regex]::Matches($injection, [regex]::Escape('observe_native_entry_lua_call(state);')).Count -eq 1) 'R13: the native-entry observer has one call site'

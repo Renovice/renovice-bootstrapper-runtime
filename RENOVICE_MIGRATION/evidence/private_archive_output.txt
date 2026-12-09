@@ -68,3 +68,16 @@ modules/owf-translations/bootstrapper-webui/uk.cat.txt -> OpenWF/translations/we
 modules/owf-translations/bootstrapper-webui/zh.cat.txt -> OpenWF/translations/webui/zh.cat.txt [unchanged]
 >>> Hotfix.owf only contains files changed since tag 0.13.6
 >>> Hotfix.owf automatically versioned to 0.13.6 hotfix 3 (0.13.6-hotfix-3)
+warning: in the working copy of 'OpenWF/vv/game_versions.json', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'OpenWF/vv/off/luau_GlobalState_error_longjump_data.json', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'OpenWF/vv/off/luau_GlobalState_panic_func.json', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'OpenWF/vv/wf_fnv_2_initial.json', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'RENOVICE_MIGRATION/evidence/private_msvc_build_output.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'RENOVICE_TOOLCHAIN/export_hook/build_export_hook_runtime.ps1', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'RENOVICE_TOOLCHAIN/replacements/verify_live_literals.ps1', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'RENOVICE_TOOLCHAIN/runtime/verify_shared_callback_raw_protection.ps1', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'RENOVICE_TOOLCHAIN/runtime/verify_stock_longjmp_boundaries.ps1', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'renovice/de_opcode_profile.hpp', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'renovice/de_proto_graph_u43.hpp', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'RENOVICE_TOOLCHAIN/export_hook/build_export_hook_runtime.ps1', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'RENOVICE_TOOLCHAIN/runtime/verify_shared_callback_raw_protection.ps1', LF will be replaced by CRLF the next time Git touches it
