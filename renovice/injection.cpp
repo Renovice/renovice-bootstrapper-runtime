@@ -14495,4 +14495,6762 @@ void remember_target_script_binding_from_boundary(
 	if (duplicate != target_script_bindings.end())
 	{
 		duplicate->ability_identity = binding.ability_identity;
-... [truncated for diff preview]
+		duplicate->owner_thread = owner_thread;
+		return;
+	}
+
+	target_script_bindings.push_back(binding);
+	std::ostringstream success;
+	success << "RENOVICE target script binding PASS key=" << std::hex
+		<< target_key << std::dec
+		<< " vm=" << binding.global_state
+		<< " script=" << reinterpret_cast<void*>(binding.script_resource_identity)
+		<< " ability=" << reinterpret_cast<void*>(binding.ability_identity)
+		<< " thread=" << owner_thread;
+	config::verbose(success.str());
+}
+
+void remember_target_script_binding(
+	std::uint64_t target_key,
+	luau_State* state
+)
+{
+	// RunScript no longer lends its generation across the stock callback. The
+	// nested loader borrows the current generation only for this publication.
+	auto generation_dispatch = generation_dispatch_gate.try_dispatch();
+	if (!generation_dispatch) return;
+	const auto boundary = active_run_script_boundary;
+	remember_target_script_binding_from_boundary(target_key, state, boundary);
+}
+
+std::uint64_t target_key_for_script_resource(
+	const luau_GlobalState* global_state,
+	std::uintptr_t script_resource_identity
+) noexcept
+{
+	if (global_state == nullptr || script_resource_identity == 0) return 0;
+	std::lock_guard lock(generation_mutex);
+	std::uint64_t matched_key = 0;
+	for (auto it = target_script_bindings.rbegin();
+		it != target_script_bindings.rend(); ++it)
+	{
+		if (it->global_state != global_state
+			|| it->script_resource_identity != script_resource_identity)
+		{
+			continue;
+		}
+		if (matched_key != 0 && matched_key != it->target_key)
+		{
+			return 0;
+		}
+		matched_key = it->target_key;
+	}
+	return matched_key;
+}
+
+void remember_target_module_identity(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle
+)
+{
+	if (target_key == 0 || state == nullptr || state->outtop == nullptr
+		|| state->global_state == nullptr || manager == nullptr
+		|| name_handle == nullptr
+		|| !target_key_is_configured(target_key))
+	{
+		return;
+	}
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	auto* const base = state->outtop;
+	char registry_key[0x110]{};
+	key_builder(registry_key, 0x104, const_cast<std::uint32_t*>(name_handle));
+	getfield(state, -10000, registry_key);
+	luau_Closure* closure = nullptr;
+	if (!readable_lua_closure(*base, closure) || closure->isC
+		|| closure->env == nullptr || closure->l.p == nullptr)
+	{
+		state->outtop = base;
+		return;
+	}
+	TargetModuleIdentity identity{
+		target_key,
+		state->global_state,
+		closure->env,
+		closure->l.p,
+		manager,
+		{name_handle[0], name_handle[1]},
+		static_cast<std::uint32_t>(GetCurrentThreadId()),
+		false,
+		{},
+	};
+	{
+		std::lock_guard lock(generation_mutex);
+		for (auto& existing : target_module_identities)
+		{
+			if (existing.target_key == target_key
+				&& existing.global_state == identity.global_state
+				&& existing.root_proto == identity.root_proto
+				&& existing.environment == identity.environment)
+			{
+				existing.manager = manager;
+				existing.name_handle[0] = name_handle[0];
+				existing.name_handle[1] = name_handle[1];
+				existing.owner_thread = identity.owner_thread;
+				state->outtop = base;
+				return;
+			}
+		}
+	}
+	TargetProtoGraph graph;
+	if (game_version >= GV(43, 0, 0) && game_version < GV(46, 0, 0))
+	{
+		graph = collect_target_proto_graph_u43(
+			reinterpret_cast<std::uintptr_t>(closure->l.p),
+			[](std::uintptr_t address, void* output, std::size_t size)
+			{
+				SIZE_T copied = 0;
+				return ReadProcessMemory(GetCurrentProcess(),
+					reinterpret_cast<const void*>(address), output, size, &copied)
+					&& copied == size;
+			},
+			4096, 256, luau_proto_gc_tag());
+	}
+	else graph.error = "unsupported-prototype-layout-version";
+	if (graph.error == nullptr && setfield != nullptr)
+	{
+		// Snapshots survive reloads. Root the original closure for exactly that
+		// lifetime, so GC cannot recycle a published prototype address.
+		std::ostringstream pin;
+		pin << "RENOVICE.prototype-root." << std::hex << target_key << '.' << closure->l.p;
+		setfield(state, -10000, pin.str().c_str());
+		state->outtop = base;
+		getfield(state, -10000, pin.str().c_str());
+		luau_Closure* readback = nullptr;
+		if (!readable_lua_closure(*base, readback) || readback != closure)
+			graph.error = "prototype-root-registry-readback";
+	}
+	else if (graph.error == nullptr) graph.error = "prototype-root-registry-unavailable";
+	if (graph.error != nullptr)
+	{
+		trace_addon(state, target_key, "module.graph.reject", graph.error);
+	}
+	else
+	{
+		identity.prototypes = std::move(graph.records);
+		std::ostringstream details;
+		details << "root=" << identity.root_proto << " environment=" << identity.environment
+			<< " nodes=" << identity.prototypes.size() << " registry_rooted=1";
+		trace_addon(state, target_key, "module.graph.ready", details.str());
+		for (const auto& proto : identity.prototypes)
+		{
+			std::ostringstream record;
+			record << "proto=0x" << std::hex << proto.address << " parent=0x" << proto.parent
+				<< " code=0x" << proto.code << std::dec << " instructions=" << proto.instructions
+				<< " bytecode_id=" << proto.bytecode_id;
+			trace_addon(state, target_key, "module.prototype", record.str());
+		}
+	}
+	state->outtop = base;
+	std::lock_guard lock(generation_mutex);
+	const auto duplicate = std::find_if(
+		target_module_identities.begin(), target_module_identities.end(),
+		[&](const TargetModuleIdentity& existing)
+		{
+			return existing.target_key == identity.target_key
+				&& existing.global_state == identity.global_state
+				&& existing.environment == identity.environment
+				&& existing.root_proto == identity.root_proto;
+		});
+	if (duplicate != target_module_identities.end())
+	{
+		duplicate->manager = manager;
+		duplicate->name_handle[0] = name_handle[0];
+		duplicate->name_handle[1] = name_handle[1];
+		duplicate->owner_thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	}
+	else
+	{
+		target_module_identities.push_back(identity);
+		std::ostringstream success;
+		success << "RENOVICE target module identity PASS key=" << std::hex
+			<< target_key << std::dec << " env=" << identity.environment
+			<< " proto=" << identity.root_proto;
+		config::verbose(success.str());
+	}
+	publish_target_execution_snapshot_locked();
+}
+
+// ENGINE_PARAM_OVERRIDE (R16): records the prototype identities of a module a
+// recipe names, from the root closure the stock Loader just stored. Read-only
+// VM access (one registry lookup, popped again); nothing is pinned or kept:
+// engine_params re-verifies each record against the live prototype and its
+// code at every match. Same owner thread and VM as the load.
+void remember_engine_param_module(
+	std::uint64_t key,
+	luau_State* state,
+	const std::uint32_t* name_handle
+) noexcept
+{
+	if (key == 0 || state == nullptr || state->outtop == nullptr || state->global_state == nullptr
+		|| name_handle == nullptr || key_builder == nullptr || getfield == nullptr
+		|| !engine_params::module_wanted(key))
+	{
+		return;
+	}
+	try
+	{
+		ScopedVmApiFrame frame_capacity(state);
+		require_stack(state, 2);
+		auto* const base = state->outtop;
+		char registry_key[0x110]{};
+		key_builder(registry_key, 0x104, const_cast<std::uint32_t*>(name_handle));
+		getfield(state, -10000, registry_key);
+		luau_Closure* closure = nullptr;
+		const void* root = nullptr;
+		if (readable_lua_closure(*base, closure) && !closure->isC && closure->l.p != nullptr)
+			root = closure->l.p;
+		state->outtop = base;
+		if (root != nullptr) engine_params::record_module(key, state->global_state, root);
+		else config::log("RENOVICE ENGINE PARAMS MODULE REJECT key=" + engine_params::hex64(key)
+			+ " reason=loaded-root-closure-unavailable scope=module-local values=stock");
+	}
+	catch (...)
+	{
+		config::log("RENOVICE ENGINE PARAMS MODULE REJECT key=" + engine_params::hex64(key)
+			+ " reason=registry-read-failed scope=module-local values=stock");
+	}
+}
+
+void remember_diagnostic_module_identity(
+	std::uint64_t body_key,
+	luau_State* state,
+	const std::uint32_t* name_handle
+)
+{
+	if (body_key == 0 || state == nullptr || state->outtop == nullptr
+		|| state->global_state == nullptr || name_handle == nullptr
+		|| key_builder == nullptr || getfield == nullptr || setfield == nullptr
+		|| check_stack == nullptr)
+	{
+		return;
+	}
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	const auto base_offset = luau_savestack(state, state->outtop);
+	char registry_key[0x110]{};
+	key_builder(registry_key, 0x104, const_cast<std::uint32_t*>(name_handle));
+	getfield(state, -10000, registry_key);
+	auto* const base = luau_restorestack(state, base_offset);
+	luau_Closure* closure = nullptr;
+	if (!readable_lua_closure(*base, closure) || closure->isC
+		|| closure->l.p == nullptr)
+	{
+		state->outtop = base;
+		return;
+	}
+	{
+		std::lock_guard lock(generation_mutex);
+		const auto duplicate = std::any_of(
+			diagnostic_module_roots.begin(), diagnostic_module_roots.end(),
+			[&](const DiagnosticModuleRoot& root)
+			{
+				return root.global_state == state->global_state
+					&& root.root_proto == closure->l.p;
+			});
+		if (duplicate)
+		{
+			state->outtop = base;
+			return;
+		}
+	}
+
+	TargetProtoGraph graph;
+	if (game_version >= GV(43, 0, 0) && game_version < GV(46, 0, 0))
+	{
+		graph = collect_target_proto_graph_u43(
+			reinterpret_cast<std::uintptr_t>(closure->l.p),
+			[](std::uintptr_t address, void* output, std::size_t size)
+			{
+				SIZE_T copied = 0;
+				return ReadProcessMemory(
+					GetCurrentProcess(), reinterpret_cast<const void*>(address),
+					output, size, &copied) && copied == size;
+			},
+			4096, 256, luau_proto_gc_tag());
+	}
+	else graph.error = "unsupported-prototype-layout-version";
+	if (graph.error != nullptr)
+	{
+		state->outtop = base;
+		config::diagnostic_log(
+			std::string("RENOVICE automatic damage module reject reason=")
+				+ graph.error,
+			config::DiagnosticsMode::errors);
+		return;
+	}
+
+	std::ostringstream pin;
+	pin << "RENOVICE.auto-damage-prototype-root." << std::hex << body_key
+		<< '.' << closure->l.p;
+	setfield(state, -10000, pin.str().c_str());
+	state->outtop = base;
+	getfield(state, -10000, pin.str().c_str());
+	luau_Closure* rooted = nullptr;
+	if (!readable_lua_closure(*base, rooted) || rooted != closure)
+	{
+		state->outtop = base;
+		config::diagnostic_log(
+			"RENOVICE automatic damage module reject reason=registry-root-readback",
+			config::DiagnosticsMode::errors);
+		return;
+	}
+	state->outtop = base;
+
+	const auto module_path = bounded_diagnostic_text(
+		readable_string_handle(name_handle[0]));
+	const auto module_name = bounded_diagnostic_text(
+		readable_string_handle(name_handle[1]));
+	std::lock_guard lock(generation_mutex);
+	const auto duplicate = std::any_of(
+		diagnostic_module_roots.begin(), diagnostic_module_roots.end(),
+		[&](const DiagnosticModuleRoot& root)
+		{
+			return root.global_state == state->global_state
+				&& root.root_proto == closure->l.p;
+		});
+	if (duplicate) return;
+	diagnostic_module_roots.push_back(
+		{body_key, state->global_state, closure->l.p, pin.str()});
+	for (const auto& proto : graph.records)
+	{
+		auto owned = std::make_unique<DiagnosticProtoIdentity>();
+		owned->address = proto.address;
+		owned->code = proto.code;
+		owned->instructions = proto.instructions;
+		owned->bytecode_id = proto.bytecode_id;
+		owned->body_key = body_key;
+		owned->global_state = state->global_state;
+		owned->module_path = module_path;
+		owned->module_name = module_name;
+		auto* const published = owned.get();
+		diagnostic_proto_storage.emplace_back(std::move(owned));
+		auto& bucket = diagnostic_proto_buckets[
+			diagnostic_proto_bucket(proto.address)];
+		auto* head = bucket.load(std::memory_order_relaxed);
+		do
+		{
+			published->next = head;
+		}
+		while (!bucket.compare_exchange_weak(
+			head, published, std::memory_order_release,
+			std::memory_order_relaxed));
+	}
+}
+
+struct ClearDiagnosticModuleRootsContext
+{
+	const char* const* registry_keys = nullptr;
+	std::size_t registry_key_count = 0;
+	std::size_t failure_index = static_cast<std::size_t>(-1);
+	bool completed = false;
+	bool passed = false;
+};
+static_assert(std::is_trivially_copyable_v<ClearDiagnosticModuleRootsContext>);
+
+// BEGIN CLEAR_DIAGNOSTIC_MODULE_ROOTS_PROTECTED_LEAF
+void clear_diagnostic_module_roots_protected_leaf(
+	luau_State* state,
+	void* raw_context) noexcept
+{
+	auto* const context = static_cast<ClearDiagnosticModuleRootsContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| context->registry_keys == nullptr || context->registry_key_count == 0
+		|| check_stack == nullptr || getfield == nullptr || setfield == nullptr)
+	{
+		if (context != nullptr) context->completed = true;
+		return;
+	}
+	if (check_stack(state, 2) == 0)
+	{
+		context->completed = true;
+		return;
+	}
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	for (std::size_t index = 0; index < context->registry_key_count; ++index)
+	{
+		const char* const key = context->registry_keys[index];
+		if (key == nullptr || !ui_leaf_write_registry_value(state, key, nil))
+		{
+			context->failure_index = index;
+			context->completed = true;
+			return;
+		}
+	}
+	context->passed = true;
+	context->completed = true;
+}
+// END CLEAR_DIAGNOSTIC_MODULE_ROOTS_PROTECTED_LEAF
+
+bool clear_diagnostic_module_roots_for_vm(luau_State* state)
+{
+	if (state == nullptr || state->outtop == nullptr || state->global_state == nullptr
+		|| getfield == nullptr || setfield == nullptr || check_stack == nullptr)
+	{
+		return false;
+	}
+	{
+		std::lock_guard lock(generation_mutex);
+		if (std::none_of(
+			diagnostic_module_roots.begin(), diagnostic_module_roots.end(),
+			[&](const DiagnosticModuleRoot& root)
+			{
+				return root.global_state == state->global_state;
+			}))
+		{
+			diagnostic_root_cleanup_pending.store(
+				!diagnostic_module_roots.empty(), std::memory_order_release);
+			return true;
+		}
+	}
+
+	auto generation_mutation = generation_dispatch_gate.begin_mutation(
+		std::chrono::seconds(5));
+	if (!generation_mutation) return false;
+	const auto* const global_state = state->global_state;
+	std::vector<std::string> registry_key_storage;
+	bool any_roots_remain = false;
+	{
+		std::lock_guard lock(generation_mutex);
+		any_roots_remain = !diagnostic_module_roots.empty();
+		for (const auto& root : diagnostic_module_roots)
+		{
+			if (root.global_state == global_state)
+				registry_key_storage.push_back(root.registry_key);
+		}
+	}
+	if (registry_key_storage.empty())
+	{
+		diagnostic_root_cleanup_pending.store(
+			any_roots_remain, std::memory_order_release);
+		return true;
+	}
+	std::vector<const char*> registry_keys;
+	registry_keys.reserve(registry_key_storage.size());
+	for (const auto& key : registry_key_storage)
+		registry_keys.push_back(key.c_str());
+	ClearDiagnosticModuleRootsContext context{};
+	context.registry_keys = registry_keys.data();
+	context.registry_key_count = registry_keys.size();
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &clear_diagnostic_module_roots_protected_leaf, &context);
+	const bool cleared = protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && context.completed && context.passed;
+	if (!cleared) return false;
+
+	std::lock_guard lock(generation_mutex);
+	diagnostic_module_roots.erase(std::remove_if(
+		diagnostic_module_roots.begin(), diagnostic_module_roots.end(),
+		[&](const DiagnosticModuleRoot& root)
+		{
+			return root.global_state == global_state;
+		}), diagnostic_module_roots.end());
+	diagnostic_proto_storage.erase(std::remove_if(
+		diagnostic_proto_storage.begin(), diagnostic_proto_storage.end(),
+		[&](const std::unique_ptr<DiagnosticProtoIdentity>& identity)
+		{
+			return identity->global_state == global_state;
+		}), diagnostic_proto_storage.end());
+	for (auto& bucket : diagnostic_proto_buckets)
+		bucket.store(nullptr, std::memory_order_release);
+	for (const auto& identity : diagnostic_proto_storage)
+	{
+		auto& bucket = diagnostic_proto_buckets[
+			diagnostic_proto_bucket(identity->address)];
+		auto* head = bucket.load(std::memory_order_relaxed);
+		identity->next = head;
+		bucket.store(identity.get(), std::memory_order_release);
+	}
+	diagnostic_root_cleanup_pending.store(
+		!diagnostic_module_roots.empty(), std::memory_order_release);
+	return true;
+}
+
+void remember_pause_menu_identity(
+	std::uint64_t body_key,
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle
+)
+{
+	if (body_key == 0 || state == nullptr || state->outtop == nullptr
+		|| state->global_state == nullptr || manager == nullptr
+		|| name_handle == nullptr || key_builder == nullptr || getfield == nullptr
+		|| check_stack == nullptr)
+	{
+		return;
+	}
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	auto* const base = state->outtop;
+	char registry_key[0x110]{};
+	key_builder(registry_key, 0x104, const_cast<std::uint32_t*>(name_handle));
+	getfield(state, -10000, registry_key);
+	luau_Closure* closure = nullptr;
+	if (!readable_lua_closure(*base, closure) || closure->isC
+		|| closure->env == nullptr || closure->l.p == nullptr)
+	{
+		state->outtop = base;
+		config::log("RENOVICE Scripts UI identity FAIL reason=root-closure-unavailable");
+		return;
+	}
+	TargetModuleIdentity identity{
+		body_key,
+		state->global_state,
+		closure->env,
+		closure->l.p,
+		manager,
+		{name_handle[0], name_handle[1]},
+		static_cast<std::uint32_t>(GetCurrentThreadId()),
+	};
+	state->outtop = base;
+	std::lock_guard lock(generation_mutex);
+	const auto duplicate = std::find_if(
+		pause_menu_identities.begin(), pause_menu_identities.end(),
+		[&](const TargetModuleIdentity& existing)
+		{
+			return existing.target_key == identity.target_key
+				&& existing.global_state == identity.global_state
+				&& existing.environment == identity.environment
+				&& existing.root_proto == identity.root_proto;
+		});
+	if (duplicate != pause_menu_identities.end())
+	{
+		duplicate->manager = manager;
+		duplicate->name_handle[0] = name_handle[0];
+		duplicate->name_handle[1] = name_handle[1];
+		duplicate->owner_thread = identity.owner_thread;
+		published_pause_root_proto.store(
+			identity.root_proto, std::memory_order_release);
+		published_pause_global_state.store(
+			identity.global_state, std::memory_order_release);
+		return;
+	}
+	pause_menu_identities.push_back(identity);
+	// Publish an exact, lock-free rejection key for the process-wide VM entry
+	// hook. Every unrelated script now bypasses the identity vector and mutex.
+	published_pause_root_proto.store(identity.root_proto, std::memory_order_release);
+	published_pause_global_state.store(identity.global_state, std::memory_order_release);
+	std::ostringstream success;
+	success << "RENOVICE Scripts UI identity PASS key=" << std::hex
+		<< body_key << std::dec << " vm=" << identity.global_state
+		<< " env=" << identity.environment << " proto=" << identity.root_proto;
+	config::verbose(success.str());
+}
+
+bool decorate_target_card_export(
+	std::uint64_t target_key,
+	luau_State* state,
+	const std::uint32_t* name_handle
+)
+{
+	if (target_key == 0 || state == nullptr || state->outtop == nullptr
+		|| name_handle == nullptr || getfield == nullptr || setfield == nullptr
+		|| key_builder == nullptr || check_stack == nullptr
+		|| luau_pushcclosurek == nullptr || !target_chunk_exists(target_key))
+	{
+		return false;
+	}
+
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 8);
+	auto* const base = state->outtop;
+	char registry_key[0x110]{};
+	key_builder(registry_key, 0x104, const_cast<std::uint32_t*>(name_handle));
+	getfield(state, -10000, registry_key);
+	luau_Closure* root = nullptr;
+	if (!readable_lua_closure(*base, root) || root->isC || root->env == nullptr)
+	{
+		state->outtop = base;
+		config::log("RENOVICE card export attach FAIL reason=root-closure-unavailable");
+		return false;
+	}
+	state->outtop = base;
+	if (!push_environment_table(state, root->env, base))
+	{
+		state->outtop = base;
+		config::log("RENOVICE card export attach FAIL reason=module-environment-not-table");
+		return false;
+	}
+	getfield(state, -1, "GetAbilityUpgradeLevelInfo");
+	luau_Closure* original_closure = nullptr;
+	if (!readable_lua_closure(*(base + 1), original_closure))
+	{
+		state->outtop = base;
+		config::log("RENOVICE card export attach FAIL reason=export-not-function");
+		return false;
+	}
+	if (original_closure->isC && original_closure->c.func == &ability_card_wrapper)
+	{
+		state->outtop = base;
+		return true;
+	}
+
+	const auto original = *(base + 1);
+	state->outtop = base + 1;
+	push_stack_value(state, original);
+	if (!luau_push_lightuserdata(
+		state, reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_key))))
+	{
+		state->outtop = base;
+		config::log("RENOVICE card export attach FAIL reason=target-key-upvalue");
+		return false;
+	}
+	luau_pushcclosurek(
+		state, &ability_card_wrapper,
+		"RENOVICE after-card dispatcher", 2, nullptr);
+	setfield(state, -2, "GetAbilityUpgradeLevelInfo");
+
+	// Verify the exact environment field the engine owns. This PASS is based on
+	// readback, not on observing a C API call that bytecode never makes.
+	state->outtop = base + 1;
+	getfield(state, -1, "GetAbilityUpgradeLevelInfo");
+	luau_Closure* installed = nullptr;
+	const bool pass = readable_lua_closure(*(base + 1), installed)
+		&& installed->isC && installed->c.func == &ability_card_wrapper;
+	state->outtop = base;
+	if (!pass)
+	{
+		config::log("RENOVICE card export attach FAIL reason=readback-mismatch");
+		return false;
+	}
+	log_native_hook_once(
+		state, target_key, "GetAbilityUpgradeLevelInfo.attach");
+	return true;
+}
+
+enum class PauseInitializeInstallFailure : std::uint8_t
+{
+	none,
+	prerequisite,
+	stack_capacity,
+	environment,
+	closure_create,
+	readback_mismatch,
+};
+
+struct PauseInitializeInstallContext
+{
+	void* environment = nullptr;
+	luau_TValue* dispatch_slot = nullptr;
+	luau_TValue original_dispatch{};
+	PauseInitializeInstallFailure failure = PauseInitializeInstallFailure::none;
+	bool completed = false;
+	bool passed = false;
+};
+static_assert(std::is_trivially_copyable_v<PauseInitializeInstallContext>);
+
+// BEGIN PAUSE_INITIALIZE_INSTALL_PROTECTED_LEAF
+void decorate_pause_initialize_assignment_protected_leaf(
+	luau_State* state,
+	void* raw_context) noexcept
+{
+	auto* const context = static_cast<PauseInitializeInstallContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| context->environment == nullptr || context->dispatch_slot == nullptr
+		|| check_stack == nullptr || setfield == nullptr
+		|| luau_pushcclosurek == nullptr)
+	{
+		if (context != nullptr)
+		{
+			context->failure = PauseInitializeInstallFailure::prerequisite;
+			context->completed = true;
+		}
+		return;
+	}
+	if (check_stack(state, 8) == 0)
+	{
+		context->failure = PauseInitializeInstallFailure::stack_capacity;
+		context->completed = true;
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	if (!ui_leaf_push_environment_table(state, context->environment))
+	{
+		context->failure = PauseInitializeInstallFailure::environment;
+		context->completed = true;
+		return;
+	}
+	if (!append_game_vm_stack_value_reserved(
+		state, context->original_dispatch))
+	{
+		context->failure = PauseInitializeInstallFailure::closure_create;
+		context->completed = true;
+		return;
+	}
+	luau_pushcclosurek(
+		state, &pause_menu_builder_wrapper,
+		"RENOVICE pause Scripts menu dispatch", 1, nullptr);
+	auto* base = luau_restorestack(state, base_offset);
+	if (state->outtop != base + 2 || !is_function((base + 1)->type))
+	{
+		context->failure = PauseInitializeInstallFailure::closure_create;
+		context->completed = true;
+		return;
+	}
+	const auto wrapper_value = *(base + 1);
+	setfield(state, -2, "_RENOVICEPauseMenuDispatchWrapper");
+	*context->dispatch_slot = wrapper_value;
+
+	luau_Closure* installed = nullptr;
+	context->passed = readable_lua_closure(
+		dereference_upvalue(*context->dispatch_slot), installed)
+		&& installed->isC && installed->c.func == &pause_menu_builder_wrapper
+		&& installed->nupvalues == 1
+		&& dereference_upvalue(installed->c.upvals[0]).value.as_uintptr
+			== context->original_dispatch.value.as_uintptr;
+	if (!context->passed)
+		context->failure = PauseInitializeInstallFailure::readback_mismatch;
+	context->completed = true;
+}
+// END PAUSE_INITIALIZE_INSTALL_PROTECTED_LEAF
+
+// BEGIN PAUSE_INITIALIZE_INSTALL_OUTER
+bool decorate_pause_initialize_assignment(
+	std::uint64_t body_key,
+	luau_State* state,
+	const luau_TValue& initialize_value,
+	const char* source
+)
+{
+	if (body_key == 0 || state == nullptr || state->outtop == nullptr
+		|| setfield == nullptr || check_stack == nullptr
+		|| luau_pushcclosurek == nullptr)
+	{
+		return false;
+	}
+	luau_Closure* initialize = nullptr;
+	if (!readable_lua_closure(initialize_value, initialize) || initialize->isC
+		|| initialize->env == nullptr)
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=Initialize-assignment-shape"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " tag=" << initialize_value.type;
+		config::log(failure.str());
+		return false;
+	}
+	const PauseTopMenuLayout* const layout = pause_top_menu_layout(body_key);
+	if (layout == nullptr)
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=TopMenu-layout-unregistered"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " top_menu_key=" << std::hex << body_key << std::dec;
+		config::log(failure.str());
+		return false;
+	}
+	if (initialize->nupvalues != layout->initialize_upvalues)
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=Initialize-upvalue-count"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " observed=" << static_cast<unsigned int>(initialize->nupvalues)
+			<< " expected=" << layout->initialize_upvalues
+			<< " stacksize=" << static_cast<unsigned int>(initialize->stacksize)
+			<< " env=" << initialize->env;
+		config::log(failure.str());
+		return false;
+	}
+	auto* const builder_slot = writable_upvalue_slot(
+		initialize, layout->initialize_builder_upvalue);
+	if (builder_slot == nullptr)
+	{
+		config::log("RENOVICE Scripts UI attach FAIL reason=Initialize-builder-slot-unreadable");
+		return false;
+	}
+	const auto builder_value = dereference_upvalue(*builder_slot);
+	luau_Closure* original_builder = nullptr;
+	if (!readable_lua_closure(builder_value, original_builder))
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=Initialize-builder-not-function"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " tag=" << builder_value.type;
+		config::log(failure.str());
+		return false;
+	}
+	if (original_builder->isC
+		|| !pause_top_menu_closure_contract(
+			layout, initialize->nupvalues, original_builder->nupvalues)
+		|| original_builder->l.p == nullptr)
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=builder-closure-contract"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " is_c=" << (original_builder->isC ? 1 : 0)
+			<< " upvalues=" << static_cast<unsigned int>(original_builder->nupvalues)
+			<< " stacksize=" << static_cast<unsigned int>(original_builder->stacksize)
+			<< " proto=" << (original_builder->isC ? nullptr : original_builder->l.p)
+			<< " env=" << original_builder->env;
+		config::log(failure.str());
+		return false;
+	}
+	auto* const dispatch_slot = writable_upvalue_slot(
+		original_builder, layout->builder_dispatch_upvalue);
+	if (dispatch_slot == nullptr)
+	{
+		config::log("RENOVICE Scripts UI attach FAIL reason=builder-dispatch-slot-unreadable");
+		return false;
+	}
+	const auto original_dispatch = dereference_upvalue(*dispatch_slot);
+	luau_Closure* dispatch = nullptr;
+	if (!readable_lua_closure(original_dispatch, dispatch))
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=builder-dispatch-not-function"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " tag=" << original_dispatch.type;
+		config::log(failure.str());
+		return false;
+	}
+	if (dispatch->isC && dispatch->c.func == &pause_menu_builder_wrapper)
+	{
+		config::verbose_log("RENOVICE Scripts UI attach PASS reason=already-installed");
+		return true;
+	}
+
+	// Root the generated closure through a normal environment-table write before
+	// assigning it into DE's captured dispatch upvalue.  The wrapper receives
+	// the completed stock mMenuOptions array as its normal first Lua argument.
+	PauseInitializeInstallContext context{};
+	context.environment = initialize->env;
+	context.dispatch_slot = dispatch_slot;
+	context.original_dispatch = original_dispatch;
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &decorate_pause_initialize_assignment_protected_leaf, &context);
+	const bool pass = protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && context.completed && context.passed;
+	if (!pass && context.failure == PauseInitializeInstallFailure::environment)
+	{
+		config::log("RENOVICE Scripts UI attach FAIL reason=Initialize-environment-not-table");
+	}
+	std::ostringstream result;
+	result << "RENOVICE Scripts UI attach " << (pass ? "PASS" : "FAIL")
+		<< " source=" << (source != nullptr ? source : "unknown")
+		<< " owner=Initialize.U" << layout->initialize_builder_upvalue
+		<< ".Builder.U" << layout->builder_dispatch_upvalue
+		<< " initialize=" << reinterpret_cast<void*>(initialize_value.value.as_uintptr)
+		<< " builder=" << reinterpret_cast<void*>(builder_value.value.as_uintptr)
+		<< " dispatch=" << reinterpret_cast<void*>(original_dispatch.value.as_uintptr)
+		<< " top_menu_key=" << std::hex << body_key << std::dec;
+	config::verbose(result.str());
+	return pass;
+}
+// END PAUSE_INITIALIZE_INSTALL_OUTER
+
+struct PauseEnvironmentReadContext
+{
+	void* environment = nullptr;
+	luau_TValue initialize_value{};
+	void* initialize_environment = nullptr;
+	std::uint32_t menu_options_tag = LUAU_NIL;
+	std::uint32_t initialize_tag = LUAU_NIL;
+	std::uint8_t initialize_upvalues = 0;
+	bool completed = false;
+	bool environment_is_table = false;
+	bool menu_options_is_table = false;
+	bool initialize_is_lua = false;
+};
+static_assert(std::is_trivially_copyable_v<PauseEnvironmentReadContext>);
+
+// BEGIN PAUSE_ENVIRONMENT_READ_PROTECTED_LEAF
+void decorate_pause_menu_environment_protected_leaf(
+	luau_State* state,
+	void* raw_context) noexcept
+{
+	auto* const context = static_cast<PauseEnvironmentReadContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| context->environment == nullptr || getfield == nullptr
+		|| check_stack == nullptr)
+	{
+		if (context != nullptr) context->completed = true;
+		return;
+	}
+	if (check_stack(state, 8) == 0)
+	{
+		context->completed = true;
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	if (!ui_leaf_push_environment_table(state, context->environment))
+	{
+		context->completed = true;
+		return;
+	}
+	auto* base = luau_restorestack(state, base_offset);
+	context->environment_is_table = state->outtop == base + 1
+		&& is_table(base->type);
+	if (!context->environment_is_table)
+	{
+		context->completed = true;
+		return;
+	}
+	getfield(state, -1, "mMenuOptions");
+	base = luau_restorestack(state, base_offset);
+	if (state->outtop != base + 2)
+	{
+		context->completed = true;
+		return;
+	}
+	context->menu_options_tag = (base + 1)->type;
+	context->menu_options_is_table = is_table((base + 1)->type);
+	state->outtop = base + 1;
+	if (!context->menu_options_is_table)
+	{
+		context->completed = true;
+		return;
+	}
+	getfield(state, -1, "Initialize");
+	base = luau_restorestack(state, base_offset);
+	if (state->outtop != base + 2)
+	{
+		context->completed = true;
+		return;
+	}
+	context->initialize_tag = (base + 1)->type;
+	context->initialize_value = *(base + 1);
+	luau_Closure* initialize = nullptr;
+	context->initialize_is_lua = readable_lua_closure(
+		context->initialize_value, initialize) && !initialize->isC;
+	if (context->initialize_is_lua)
+	{
+		context->initialize_environment = initialize->env;
+		context->initialize_upvalues = initialize->nupvalues;
+	}
+	context->completed = true;
+}
+// END PAUSE_ENVIRONMENT_READ_PROTECTED_LEAF
+
+bool decorate_pause_menu_environment(
+	std::uint64_t body_key,
+	luau_State* state,
+	void* environment,
+	const char* source
+)
+{
+	if (body_key == 0 || state == nullptr || state->outtop == nullptr
+		|| state->global_state == nullptr || environment == nullptr
+		|| getfield == nullptr || setfield == nullptr
+		|| check_stack == nullptr || luau_pushcclosurek == nullptr
+		|| diagnostics::bad_read_ptr(environment, sizeof(std::uint8_t)))
+	{
+		return false;
+	}
+	// The exact root publishes mMenuOptions at instruction 49 and Initialize at
+	// instruction 687 into its own closure environment. Startup VM returns can
+	// precede both writes, so use mMenuOptions as the semantic publication gate
+	// and keep this exact identity pending until the state exists.
+	PauseEnvironmentReadContext context{};
+	context.environment = environment;
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &decorate_pause_menu_environment_protected_leaf, &context);
+	const bool read_completed = protected_result.admitted
+		&& protected_result.restored && protected_result.status == 0
+		&& context.completed;
+	if (!read_completed || !context.environment_is_table)
+	{
+		config::log("RENOVICE Scripts UI attach FAIL reason=TopMenu-environment-not-table");
+		return false;
+	}
+	if (!context.menu_options_is_table)
+	{
+		if (source != nullptr
+			&& std::strcmp(source, "vm-runtime-root-return") == 0)
+		{
+			std::ostringstream failure;
+			failure << "RENOVICE Scripts UI attach FAIL reason=runtime-mMenuOptions-not-table"
+				<< " tag=" << static_cast<int>(context.menu_options_tag)
+				<< " runtime_env=" << environment;
+			config::log(failure.str());
+		}
+		return false;
+	}
+	if (!context.initialize_is_lua)
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=published-Initialize-not-lua-function"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " initialize_tag=" << static_cast<int>(context.initialize_tag);
+		config::log(failure.str());
+		return false;
+	}
+	if (!pause_environment_publication_ready(
+		pause_top_menu_layout(body_key),
+		context.menu_options_is_table, environment,
+		context.initialize_environment, true, context.initialize_upvalues))
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE Scripts UI attach FAIL reason=published-Initialize-owner"
+			<< " source=" << (source != nullptr ? source : "unknown")
+			<< " recorded_env=" << environment
+			<< " initialize_env=" << context.initialize_environment
+			<< " upvalues=" << static_cast<unsigned int>(context.initialize_upvalues);
+		config::log(failure.str());
+		return false;
+	}
+	return decorate_pause_initialize_assignment(
+		body_key, state, context.initialize_value,
+		"published-TopMenu-environment");
+}
+
+TargetExecutionBoundary inspect_pause_vm_root_execution(
+	luau_State* state
+) noexcept
+{
+	TargetExecutionBoundary boundary;
+	if (!scripts_ui_attachment_requested(
+			subsystem_enabled.load(std::memory_order_acquire),
+			scripts_ui_enabled.load(std::memory_order_acquire))
+		|| state == nullptr || state->ci == nullptr || state->ci->func == nullptr
+		|| state->global_state == nullptr
+		|| diagnostics::bad_read_ptr(state->ci, luau_call_info_size())
+		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
+	{
+		return boundary;
+	}
+	const auto function = *state->ci->func;
+	luau_Closure* closure = nullptr;
+	if (!readable_lua_closure(function, closure) || closure->isC
+		|| closure->l.p == nullptr || closure->env == nullptr)
+	{
+		return boundary;
+	}
+	// This hook is process-wide, but the ownership test is exact and lock-free
+	// for every unrelated script. Only the published TopMenu root reaches the
+	// identity vector and its mutex.
+	if (!pause_exact_root_published(
+		published_pause_global_state.load(std::memory_order_acquire),
+		published_pause_root_proto.load(std::memory_order_acquire),
+		state->global_state,
+		closure->l.p))
+	{
+		return boundary;
+	}
+
+	std::lock_guard lock(generation_mutex);
+	for (auto it = pause_menu_identities.rbegin();
+		it != pause_menu_identities.rend(); ++it)
+	{
+		const bool owned = pause_runtime_root_owned(
+			it->global_state, it->root_proto,
+			state->global_state, closure->l.p, closure->env);
+		if (pause_runtime_root_requires_revalidation(owned, it->pause_attached))
+		{
+			boundary.key = it->target_key;
+			boundary.name_handle[0] = it->name_handle[0];
+			boundary.name_handle[1] = it->name_handle[1];
+			boundary.environment = closure->env;
+			boundary.global_state = state->global_state;
+			boundary.root_proto = closure->l.p;
+			boundary.valid = true;
+			break;
+		}
+	}
+	return boundary;
+}
+
+bool read_memory_evidence(const void* address, void* output, std::size_t size) noexcept
+{
+    SIZE_T copied = 0;
+    return ReadProcessMemory(GetCurrentProcess(), address, output, size, &copied)
+        && copied == size;
+}
+
+void append_memory_hex(std::ostringstream& out, const unsigned char* data, std::size_t size)
+{
+    constexpr char digits[] = "0123456789ABCDEF";
+    for (std::size_t i = 0; i != size; ++i) {
+        out.put(digits[data[i] >> 4]);
+        out.put(digits[data[i] & 15]);
+    }
+}
+
+void capture_vm_memory_evidence(luau_State* state, std::uint64_t sequence, std::uint64_t tick_ms) noexcept
+{
+    // Separate body: disabled/intervening VM returns do not reserve this buffer.
+    // These are bounded Windows reads, not Lua API calls or GC control.
+    try {
+        std::array<unsigned char, 0x4040> global{};
+        std::ostringstream out;
+        FILETIME utc{};
+        GetSystemTimeAsFileTime(&utc);
+        out << "RENOVICE VM_MEMORY build=V96 pid=" << GetCurrentProcessId()
+            << " vm=" << state->global_state << " thread=" << GetCurrentThreadId()
+            << " tick_ms=" << tick_ms << " utc_filetime="
+            << ((static_cast<std::uint64_t>(utc.dwHighDateTime) << 32) | utc.dwLowDateTime)
+            << " sequence=" << sequence << " exe_base=" << GetModuleHandleW(nullptr)
+            << " dll_base=" << GetModuleHandleW(L"WTSAPI32.dll") << " non_atomic=1";
+        if (!read_memory_evidence(state->global_state, global.data(), global.size())) {
+            out << " global_read=unavailable";
+            config::memory_log(out.str());
+            return;
+        }
+        const auto u64 = [&](std::size_t offset) {
+            std::uint64_t result = 0;
+            std::memcpy(&result, global.data() + offset, sizeof(result));
+            return result;
+        };
+        std::uint32_t cycles = 0;
+        std::memcpy(&cycles, global.data() + 0x4000, sizeof(cycles));
+        const auto lua_bytes = u64(0x48);
+        out << " lua_bytes=" << lua_bytes << " gc_state=" << static_cast<unsigned>(global[0x22])
+            << " completed_cycles=" << cycles << " gc_threshold=" << u64(0x40)
+            << " gray=" << reinterpret_cast<void*>(u64(0x28))
+            << " gray_again=" << reinterpret_cast<void*>(u64(0x30))
+            << " weak=" << reinterpret_cast<void*>(u64(0x38));
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        memory.cb = sizeof(memory);
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(),
+                reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory)))
+            out << " working_set=" << memory.WorkingSetSize << " private_bytes=" << memory.PrivateUsage;
+        else out << " process_memory=unavailable";
+        if (lua_bytes >= 64ull * 1024ull * 1024ull) {
+            out << " raw_gc_roots=";
+            append_memory_hex(out, global.data() + 0x20, 0x60);
+            for (const auto root_offset : {0x28u, 0x30u, 0x38u}) {
+                std::array<std::uint64_t, 8> seen{};
+                auto address = u64(root_offset);
+                out << " queue_" << root_offset << "={";
+                const char* stop = "end-of-list";
+                for (std::size_t index = 0; address != 0; ++index) {
+                    if (index == seen.size()) { stop = "node-budget"; break; }
+                    if (std::find(seen.begin(), seen.begin() + index, address) != seen.begin() + index) {
+                        stop = "repeated-address-or-race"; break;
+                    }
+                    seen[index] = address;
+                    std::array<unsigned char, 144> object{};
+                    if (!read_memory_evidence(reinterpret_cast<void*>(address), object.data(), object.size())) {
+                        stop = "object-unavailable"; break;
+                    }
+                    out << " node=" << reinterpret_cast<void*>(address)
+                        << ':' << static_cast<unsigned>(object[0]) << ':';
+                    append_memory_hex(out, object.data(), object.size());
+                    const auto link = native_gray_link_offset_u43(object[0]);
+                    if (link < 0) { stop = "unsupported-gray-tag"; break; }
+                    std::memcpy(&address, object.data() + link, sizeof(address));
+                }
+                out << " stop=" << stop << " remaining=" << reinterpret_cast<void*>(address) << '}';
+            }
+            std::array<unsigned char, 144> main_thread{};
+            out << " main_thread=" << reinterpret_cast<void*>(u64(0x2f8));
+            if (read_memory_evidence(reinterpret_cast<void*>(u64(0x2f8)), main_thread.data(), main_thread.size())) {
+                out << " raw_main_thread=";
+                append_memory_hex(out, main_thread.data(), main_thread.size());
+            } else out << " main_thread_read=unavailable";
+        }
+        config::memory_log(out.str());
+    } catch (...) {
+        config::memory_log("RENOVICE VM_MEMORY build=V96 event=bounded-capture-failed stock-state-unchanged=1");
+    }
+}
+
+void maybe_sample_vm_memory(luau_State* state) noexcept
+{
+    // Reuse the natural outer owning-VM return; no worker, filesystem polling,
+    // fabricated frame, userdata construction, stock replay or retained root.
+    if (!config::memory_diagnostics_enabled() || !memory_evidence_layout_ready) return;
+    if (state == nullptr || lua_execution_depth != 0
+        || GetCurrentThreadId() != captured_owner_thread.load(std::memory_order_acquire)
+        || state->global_state == nullptr
+        || state->global_state != captured_global_state.load(std::memory_order_acquire)) return;
+    static VmMemorySampleGate gate;
+    const auto now = GetTickCount64();
+    if (gate.admit(true, true, now)) capture_vm_memory_evidence(state, gate.sequence, now);
+}
+
+// BEGIN POPULATION_DIAGNOSTICS
+// Population channel (2026-10-30). Diagnostics=true + DiagnosticsPopulation=true
+// only; otherwise one atomic load and return. It runs at the same accepted
+// outer owning-VM return as the memory sampler, on the captured owner thread
+// and VM, rate-limited by DiagnosticsPopulationIntervalMs. The probe is the
+// committed optional internal chunk PopulationProbeV1 (VM- and
+// generation-owned registry root); the native side keeps only a copied
+// TValue for the duration of one protected call. Any failure is logged once
+// (bounded) and the channel backs off; it never touches another lane.
+struct PopulationProbeCallContext
+{
+	luau_TValue function{};
+	bool completed = false;
+	bool returned_string = false;
+	int callback_status = -1;
+	char text[lua_error_text_capacity]{};
+};
+static_assert(std::is_trivially_copyable_v<PopulationProbeCallContext>);
+
+void population_probe_call_leaf(luau_State* state, void* raw_context)
+{
+	auto* const context = static_cast<PopulationProbeCallContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| check_stack == nullptr || protected_call == nullptr
+		|| !is_function(context->function.type) || !check_stack(state, 4)) return;
+	const auto base_offset = luau_savestack(state, state->outtop);
+	if (!append_game_vm_stack_value(state, context->function)) return;
+	context->callback_status = protected_call(state, 0, 1, 0);
+	auto* const base = luau_restorestack(state, base_offset);
+	context->completed = true;
+	if (state->outtop > base)
+	{
+		const auto& value = *(state->outtop - 1);
+		context->returned_string = context->callback_status == 0
+			&& (value.type == LUAU_STRING || value.type == deployed_string_tag);
+		capture_lua_error_text(value, context->text, sizeof(context->text));
+	}
+	state->outtop = base;
+}
+
+struct PopulationChannelState
+{
+	population::Tracker tracker{ config::default_diagnostics_max_events };
+	bool tracker_ready = false;
+	bool sampled = false;
+	std::uint64_t last_ms = 0;
+	std::uint64_t backoff_until_ms = 0;
+	std::uint32_t failures_logged = 0;
+};
+// Leaked on purpose: the shutdown hook may run after this TU's statics die.
+PopulationChannelState* const population_channel = new PopulationChannelState();
+std::atomic_bool population_channel_busy = false;
+std::atomic_bool population_shutdown_hook_registered = false;
+constexpr std::uint32_t population_failure_log_limit = 8;
+
+void emit_population_lines(const std::vector<std::string>& lines) noexcept
+{
+	for (const auto& line : lines)
+		config::diagnostic_log(line, config::DiagnosticsMode::errors);
+}
+
+void flush_population_channel_at_shutdown() noexcept
+{
+	bool expected = false;
+	if (!population_channel_busy.compare_exchange_strong(expected, true,
+		std::memory_order_acq_rel)) return;
+	try
+	{
+		if (population_channel->tracker_ready)
+			emit_population_lines(population_channel->tracker.flush(GetTickCount64()));
+	}
+	catch (...)
+	{
+	}
+	population_channel_busy.store(false, std::memory_order_release);
+}
+
+void report_population_failure(const char* reason, const PopulationProbeCallContext* context,
+	std::uint64_t now) noexcept
+{
+	auto& channel = *population_channel;
+	channel.backoff_until_ms = now + population::failure_backoff_ms;
+	if (channel.failures_logged >= population_failure_log_limit) return;
+	++channel.failures_logged;
+	try
+	{
+		std::string line = std::string("RENOVICE POPULATION FAIL reason=") + reason
+			+ " backoff_ms=" + std::to_string(population::failure_backoff_ms)
+			+ " scope=capability-local";
+		if (context != nullptr)
+		{
+			line += " completed=" + std::to_string(context->completed ? 1 : 0)
+				+ " status=" + std::to_string(context->callback_status);
+			if (context->text[0] != '\0') line += std::string(" error=\"") + context->text + '"';
+		}
+		if (channel.failures_logged == population_failure_log_limit)
+			line += " (further failures suppressed)";
+		config::error(line);
+	}
+	catch (...)
+	{
+	}
+}
+
+void maybe_sample_population(luau_State* state) noexcept
+{
+	if (!config::population_diagnostics_enabled()) return;
+	if (state == nullptr || lua_execution_depth != 0
+		|| GetCurrentThreadId() != captured_owner_thread.load(std::memory_order_acquire)
+		|| state->global_state == nullptr
+		|| state->global_state != captured_global_state.load(std::memory_order_acquire)) return;
+	const auto now = GetTickCount64();
+	auto& channel = *population_channel;
+	if (channel.sampled && !population::sample_due(true, now, channel.last_ms,
+		population::clamp_interval(config::population_interval_ms()))) return;
+	if (now < channel.backoff_until_ms) return;
+	bool expected = false;
+	if (!population_channel_busy.compare_exchange_strong(expected, true,
+		std::memory_order_acq_rel)) return;
+	try
+	{
+		channel.sampled = true;
+		channel.last_ms = now;
+		if (!channel.tracker_ready)
+		{
+			channel.tracker = population::Tracker(config::flags().diagnostics_max_events);
+			channel.tracker_ready = true;
+			if (!population_shutdown_hook_registered.exchange(true, std::memory_order_acq_rel))
+				config::set_shutdown_flush_hook(&flush_population_channel_at_shutdown);
+		}
+		PopulationProbeCallContext context;
+		if (!optional_bridge_hook_value(
+				state, InternalChunk::PopulationProbeV1, "samplePopulation", context.function))
+		{
+			report_population_failure("probe-chunk-not-committed", nullptr, now);
+		}
+		else
+		{
+			bool admitted = false;
+			bool restored = false;
+			int status = -1;
+			{
+				ScopedExecutionDepth depth;
+				const auto result = de_vm_authority::run_current_vm_protected(
+					state, &population_probe_call_leaf, &context);
+				admitted = result.admitted;
+				restored = result.restored;
+				status = result.status;
+			}
+			if (!admitted) report_population_failure("vm-not-admitted", &context, now);
+			else if (!restored) report_population_failure("vm-frame-not-restored", &context, now);
+			else if (status != 0 || !context.completed || context.callback_status != 0)
+				report_population_failure("probe-call-failed", &context, now);
+			else if (!context.returned_string)
+				report_population_failure("probe-returned-non-string", &context, now);
+			else
+				emit_population_lines(channel.tracker.sample(context.text, now));
+		}
+	}
+	catch (...)
+	{
+		report_population_failure("native-exception", nullptr, now);
+	}
+	population_channel_busy.store(false, std::memory_order_release);
+}
+// END POPULATION_DIAGNOSTICS
+
+bool exact_current_lua_instruction(
+	luau_State* state,
+	std::uint32_t& raw_instruction
+) noexcept
+{
+	raw_instruction = 0;
+	const auto frame_stride = luau_call_info_size();
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->ci == nullptr
+		|| diagnostics::bad_read_ptr(state->ci, frame_stride)
+		|| state->ci->func == nullptr
+		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue))
+		|| luau_call_info_savedpc(state->ci) == nullptr)
+	{
+		return false;
+	}
+	luau_Closure* caller = nullptr;
+	if (!readable_lua_closure(*state->ci->func, caller) || caller->isC
+		|| caller->l.p == nullptr)
+	{
+		return false;
+	}
+	constexpr std::size_t prototype_prefix_size = 0xb0;
+	const auto proto_address = reinterpret_cast<std::uintptr_t>(caller->l.p);
+	if (proto_address < 0x10000 || proto_address % alignof(void*) != 0
+		|| diagnostics::bad_read_ptr(caller->l.p, prototype_prefix_size))
+	{
+		return false;
+	}
+	std::array<unsigned char, prototype_prefix_size> bytes{};
+	std::memcpy(bytes.data(), caller->l.p, bytes.size());
+	std::uintptr_t code = 0;
+	std::int32_t instruction_count = 0;
+	std::memcpy(&code, bytes.data() + 0x10, sizeof(code));
+	std::memcpy(&instruction_count, bytes.data() + 0x88,
+		sizeof(instruction_count));
+	if (bytes[0] != luau_proto_gc_tag() || code < 0x10000 || code % sizeof(std::uint32_t) != 0
+		|| instruction_count <= 0 || instruction_count > 1048576)
+	{
+		return false;
+	}
+	const auto byte_count = static_cast<std::size_t>(instruction_count)
+		* sizeof(std::uint32_t);
+	if (diagnostics::bad_read_ptr(reinterpret_cast<const void*>(code), byte_count))
+		return false;
+	std::uint32_t instruction = 0;
+	if (!instruction_from_saved_pc(
+			code, instruction_count,
+			reinterpret_cast<std::uintptr_t>(luau_call_info_savedpc(state->ci)), instruction))
+	{
+		return false;
+	}
+	raw_instruction = reinterpret_cast<const std::uint32_t*>(code)[instruction];
+	return true;
+}
+
+// Diagnostics-only, reached only when Diagnostics is on (the caller checks the
+// mode before any work). Sampled per process: occurrences 1..8 and then powers
+// of two, each carrying key, prototype and occurrence, so a repeating reject
+// cannot exhaust the shared DiagnosticsMaxEvents budget (live run 2026-09-29:
+// 28,576 identical lines consumed it). The reject's exact cause is the separate
+// operational luaCalls line (protected leaf FAIL / mutation rejected).
+void trace_lua_call_before_reject(luau_State* state, const TargetLuaCall& call) noexcept
+{
+	static std::atomic<std::uint64_t> rejects = 0;
+	const auto occurrence = rejects.fetch_add(1, std::memory_order_relaxed) + 1;
+	if (!sample_vm_host_error(occurrence)) return;
+	try
+	{
+		std::ostringstream detail;
+		detail << "exact interrupt counter leaf retained stock call=1 prototype="
+			<< call.callsite.prototype << " occurrence=" << occurrence
+			<< " sampling=first8-then-powers-of-two";
+		trace_addon(state, call.callsite.target_key,
+			"lua.call.before.reject", detail.str());
+	}
+	catch (...)
+	{
+	}
+}
+
+std::uint32_t de_luau_interrupt_increment_detour(luau_State* state)
+{
+	auto* const original = reinterpret_cast<DeLuauInterruptIncrement>(
+		de_luau_interrupt_hook.original);
+	if (original == nullptr) return 0;
+
+	// DE callback 0x197EC80 reaches this unique leaf only for its negative-state
+	// instruction path. Preserve the exact stock counter increment and return
+	// value once, before RENOVICE performs any optional observation. Hooking the
+	// leaf also avoids relocating the callback entry's relative JNS/CALL prologue.
+	const auto stock_count = original(state);
+	return preserve_stock_interrupt_result(stock_count, [&]
+	{
+		if (!lua_before_provider_fast_gate.load(std::memory_order_acquire))
+			return;
+		if (state == nullptr || state->stack == nullptr || state->stack_last == nullptr
+			|| state->intop == nullptr || state->outtop == nullptr
+			|| lua_call_hook_running)
+		{
+			return;
+		}
+		// R4 S2: armed-prototype prefilter. A proven miss (not a CALL, no Lua
+		// closure, or a callee prototype in no armed slot) returns before any
+		// IsBadReadPtr probe, lease or owner search. A candidate or an unproven
+		// frame shape continues through the unchanged, fully validated path.
+		if (lua_call_prefilter_skips(lua_call_before_prefilter_profile<luau_State, luau_Closure>(
+				state, luau_bytecode_profile(),
+				[](int tag) { return is_function(tag); }, lua_before_armed_prototypes,
+				nullptr, luau_call_info_savedpc_offset())))
+		{
+			return;
+		}
+		std::uint32_t raw_instruction = 0;
+		if (!exact_current_lua_instruction(state, raw_instruction)) return;
+		DeLuaCallInstruction decoded;
+		if (!decode_de_lua_call_instruction_profile(raw_instruction, decoded, luau_bytecode_profile())) return;
+
+		auto* const info = state->ci;
+		if (info == nullptr || info->base == nullptr || info->top == nullptr)
+		{
+			return;
+		}
+		DeLuaCallWindow window;
+		if (!resolve_de_lua_call_window_profile(
+				raw_instruction,
+				reinterpret_cast<std::uintptr_t>(info->base),
+				reinterpret_cast<std::uintptr_t>(info->top),
+				reinterpret_cast<std::uintptr_t>(state->outtop),
+				reinterpret_cast<std::uintptr_t>(state->stack),
+				reinterpret_cast<std::uintptr_t>(state->stack_last),
+				sizeof(luau_TValue), 256, window, luau_bytecode_profile())
+			|| diagnostics::bad_read_ptr(
+				reinterpret_cast<const void*>(window.function_slot),
+				sizeof(luau_TValue)))
+		{
+			return;
+		}
+
+		auto* const argument_base = reinterpret_cast<luau_TValue*>(
+			window.argument_base);
+		const auto argument_bytes = window.argument_count * sizeof(luau_TValue);
+		if (argument_bytes != 0
+			&& diagnostics::bad_read_ptr(argument_base, argument_bytes))
+		{
+			return;
+		}
+		const auto function = *reinterpret_cast<const luau_TValue*>(
+			window.function_slot);
+		auto execution = acquire_target_execution_snapshot();
+		if (!execution) return;
+		const auto call = target_lua_call_for_published_closure(
+			*execution.snapshot, state, function);
+		if (!call.callsite.exact
+			|| !target_provider_claims_lua_before(
+				*execution.snapshot, call.callsite.target_key, state->global_state,
+				call.callsite.prototype))
+		{
+			return;
+		}
+
+		// Only an exact live module identity with an active luaCalls.before provider
+		// may touch the VM tops. Unrelated UI/interpreter calls return above through
+		// a read-only path and therefore cannot write intop/outtop.
+		struct ScopedObserverStack
+		{
+			luau_State* state;
+			std::ptrdiff_t intop_offset;
+			std::ptrdiff_t outtop_offset;
+			~ScopedObserverStack() noexcept
+			{
+				state->intop = luau_restorestack(state, intop_offset);
+				state->outtop = luau_restorestack(state, outtop_offset);
+			}
+		} stack_scope{
+			state,
+			luau_savestack(state, state->intop),
+			luau_savestack(state, state->outtop)};
+
+		std::vector<luau_TValue> arguments;
+		arguments.assign(argument_base, argument_base + window.argument_count);
+		if (!dispatch_lua_call_phase(
+				state, call, "before", arguments, argument_base)
+			&& config::diagnostics_mode() != config::DiagnosticsMode::off)
+		{
+			trace_lua_call_before_reject(state, call);
+		}
+	});
+}
+
+// Contract R13 (2026-10-01): luaCalls.before at a native entry. The interrupt
+// observer above sees only a Lua CALL instruction. A Lua function the engine
+// enters directly (level ScriptTrigger functions such as WaveDefend
+// `WaveDefense`, encounter functions, native callbacks, coroutine starts, a
+// Lua function reached through pcall) never executes such a CALL, so its
+// armed luaCalls.before slot was never dispatched. Every such entry passes the
+// natural VM-execute entry with a fresh frame; the unit-tested rule
+// lua_call_entry_prefilter (lua_call_retirement_core.hpp) admits exactly the
+// fresh entries the CALL observer does not own. The admitted call then takes
+// the unchanged dispatch: exact published-closure identity, the lock-free
+// claim check, the protected leaf, finite same-tag copy-back of the fixed
+// parameters (registers base[0, numparams)), and R3/R4 retirement. Called
+// before the naked stock execute; every object it owns is released on return.
+void observe_native_entry_lua_call(luau_State* state) noexcept
+{
+	if (!lua_before_provider_fast_gate.load(std::memory_order_acquire)) return;
+	if (state == nullptr || state->stack == nullptr || state->stack_last == nullptr
+		|| state->intop == nullptr || state->outtop == nullptr || lua_call_hook_running)
+	{
+		return;
+	}
+	try
+	{
+		if (lua_call_entry_prefilter_skips(lua_call_entry_prefilter_profile<luau_State, luau_Closure>(
+				state, luau_bytecode_profile(),
+				[](int tag) { return is_function(tag); }, lua_before_armed_prototypes,
+				nullptr, luau_call_info_size(), luau_call_info_savedpc_offset())))
+		{
+			return;
+		}
+		auto* const info = state->ci;
+		if (info == nullptr || diagnostics::bad_read_ptr(info, luau_call_info_size())
+			|| info->func == nullptr || info->base == nullptr || info->top == nullptr
+			|| diagnostics::bad_read_ptr(info->func, sizeof(luau_TValue)))
+		{
+			return;
+		}
+		const auto function = *info->func;
+		luau_Closure* closure = nullptr;
+		if (!readable_lua_closure(function, closure) || closure->isC || closure->l.p == nullptr
+			|| diagnostics::bad_read_ptr(closure->l.p, de_proto_code_offset + sizeof(std::uintptr_t)))
+		{
+			return;
+		}
+		const auto* const proto_bytes = static_cast<const unsigned char*>(closure->l.p);
+		std::uintptr_t code = 0;
+		std::memcpy(&code, proto_bytes + de_proto_code_offset, sizeof(code));
+		if (reinterpret_cast<std::uintptr_t>(luau_call_info_savedpc(info)) != code) return;   // fresh entry only
+		if (info->base < state->stack || info->top > state->stack_last || info->base > info->top)
+			return;
+		const auto argument_count = (std::min)(
+			static_cast<std::size_t>(proto_bytes[de_proto_numparams_offset]),
+			static_cast<std::size_t>(info->top - info->base));
+		if (argument_count != 0
+			&& diagnostics::bad_read_ptr(info->base, argument_count * sizeof(luau_TValue)))
+		{
+			return;
+		}
+		auto execution = acquire_target_execution_snapshot();
+		if (!execution) return;
+		const auto call = target_lua_call_for_published_closure(
+			*execution.snapshot, state, function);
+		if (!call.callsite.exact
+			|| !target_provider_claims_lua_before(
+				*execution.snapshot, call.callsite.target_key, state->global_state,
+				call.callsite.prototype))
+		{
+			return;
+		}
+
+		// Only an exact live module identity with an active luaCalls.before
+		// provider reaches here; the VM tops are restored on every return.
+		struct ScopedObserverStack
+		{
+			luau_State* state;
+			std::ptrdiff_t intop_offset;
+			std::ptrdiff_t outtop_offset;
+			~ScopedObserverStack() noexcept
+			{
+				state->intop = luau_restorestack(state, intop_offset);
+				state->outtop = luau_restorestack(state, outtop_offset);
+			}
+		} stack_scope{
+			state,
+			luau_savestack(state, state->intop),
+			luau_savestack(state, state->outtop)};
+
+		std::vector<luau_TValue> arguments(info->base, info->base + argument_count);
+		if (dispatch_lua_call_phase(state, call, "before", arguments, info->base))
+		{
+			const std::string event = "luaCalls."
+				+ std::to_string(call.callsite.prototype) + ".before.native-entry";
+			log_native_hook_once(state, call.callsite.target_key, event.c_str());
+		}
+		else if (config::diagnostics_mode() != config::DiagnosticsMode::off)
+		{
+			trace_lua_call_before_reject(state, call);
+		}
+	}
+	catch (...)
+	{
+	}
+}
+
+// S4 execution evidence. Called at every natural VM-execute entry, before the
+// naked stock execute, while lua_call_dormant_watch is set (otherwise one
+// atomic load). The allocation-free chain check reads no memory the entering
+// interpreter does not own; only a possible match takes the lease and the
+// exact per-provider lookup. Wakes every dormant ledger of this VM whose
+// module owns the matched non-root prototype. No Lua, no VM write; the lease
+// and the mutex are released before the stock execute.
+void note_lua_call_dormant_execution(luau_State* state) noexcept
+{
+	if (!lua_call_dormant_watch.load(std::memory_order_acquire)
+		|| state == nullptr || state->global_state == nullptr)
+	{
+		return;
+	}
+	const auto prototype = lua_call_dormant_wake_candidate<luau_State, luau_Closure>(
+		state, [](int tag) { return is_function(tag); }, lua_call_dormant_prototypes,
+		8, luau_call_info_size());
+	if (prototype == 0) return;
+	try
+	{
+		auto execution = acquire_target_execution_snapshot();
+		if (!execution) return;
+		std::array<LuaCallRetireView, 4> views{};
+		std::size_t woken = 0;
+		{
+			std::lock_guard retire_lock(lua_call_retire_mutex);
+			bool changed = false;
+			for (const auto& provider : execution.snapshot->providers)
+			{
+				if (provider.vm != state->global_state || provider.lua_before_retire == nullptr
+					|| !provider.lua_before_retire->dormant_hint()
+					|| !std::binary_search(provider.lua_before_module_prototypes.begin(),
+						provider.lua_before_module_prototypes.end(), prototype))
+				{
+					continue;
+				}
+				const bool registered = std::find(lua_call_retire_ledgers.begin(),
+					lua_call_retire_ledgers.end(), provider.lua_before_retire)
+					!= lua_call_retire_ledgers.end();
+				if (!registered || !provider.lua_before_retire->wake()) continue;
+				changed = true;
+				if (woken < views.size()) views[woken] = provider.lua_before_retire->view(-1);
+				++woken;
+			}
+			if (changed) refresh_lua_before_provider_fast_gate_locked();
+		}
+		if (woken == 0 || config::diagnostics_mode() == config::DiagnosticsMode::off) return;
+		for (std::size_t index = 0; index != (std::min)(woken, views.size()); ++index)
+		{
+			log_lua_call_retire_event("wake", views[index], -1, 0, nullptr,
+				"execution-evidence-dormant-rearmed", reinterpret_cast<const void*>(prototype));
+		}
+	}
+	catch (...)
+	{
+		open_lua_before_fast_paths();
+	}
+}
+
+// Generic target-root instance binding (2026-09-29). Observes the natural
+// VM execute entry of a loader-recorded target root prototype so the exact
+// environment that root runs in is learned without any module-specific branch.
+TargetRootEntry inspect_target_root_entry(luau_State* state) noexcept
+{
+	TargetRootEntry entry;
+	if (!target_root_watch_enabled.load(std::memory_order_acquire)
+		|| state == nullptr || state->ci == nullptr || state->ci->func == nullptr
+		|| state->global_state == nullptr
+		|| diagnostics::bad_read_ptr(state->ci, luau_call_info_size())
+		|| diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
+	{
+		return entry;
+	}
+	luau_Closure* closure = nullptr;
+	if (!readable_lua_closure(*state->ci->func, closure) || closure->isC
+		|| closure->l.p == nullptr || closure->env == nullptr)
+	{
+		return entry;
+	}
+	auto execution = acquire_target_execution_snapshot();
+	if (!execution) return entry;
+	const auto capture = [&](std::uint64_t target_key)
+	{
+		entry.target_key = target_key;
+		entry.global_state = state->global_state;
+		entry.root_proto = closure->l.p;
+		entry.closure = closure;
+		entry.entry_environment = closure->env;
+		entry.environment = closure->env;
+		if (state->stack != nullptr && state->intop != nullptr
+			&& state->intop >= state->stack && state->intop <= state->stack_last)
+		{
+			entry.register_base_offset = luau_savestack(state, state->intop);
+			entry.register_count = closure->stacksize;
+		}
+	};
+	for (const auto& root : execution.snapshot->roots)
+	{
+		if (root.global_state == state->global_state
+			&& root.root_proto == closure->l.p)
+		{
+			capture(root.target_key);
+			entry.valid = true;
+			break;
+		}
+	}
+	// Retire-after-use instance watch: a root entry is a new module instance
+	// and re-arms that module's retired luaCalls.before slots before the
+	// root runs (bounded ledger update, no Lua, no VM write).
+	for (const auto& root : execution.snapshot->instance_roots)
+	{
+		if (root.global_state == state->global_state
+			&& root.root_proto == closure->l.p)
+		{
+			if (!entry.valid) capture(root.target_key);
+			entry.instance_watch = entry.target_key == root.target_key;
+			break;
+		}
+	}
+	if (entry.instance_watch)
+		note_lua_call_instance_entry(entry.target_key, state->global_state, closure->env);
+	return entry;
+}
+
+void decorate_target_exports_for_settled_root(luau_State* state, const TargetRootEntry& entry) noexcept;
+bool ensure_export_hook_runtime(luau_State* state, void* manager, const std::uint32_t* name_handle);
+void decorate_target_exports(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* environment,
+	const std::vector<std::string>& export_names
+);
+TargetRootEntry settle_target_root_return(luau_State* state, TargetRootEntry entry) noexcept;
+void capture_target_root_closures(luau_State* state, const TargetRootEntry& entry) noexcept;
+// run a GC step: the executing root closure and every closure still held in
+// its dead register window are unswept memory. The published environment is
+// chosen by the unit-tested child-closure rule (injection_core.hpp): the
+// environment the root's own child functions were created with, else the root
+// closure's environment at return. Live run 2026-09-29 (pid 23260) showed that
+// DuviriUtil's root closure keeps its entry environment across module(...),
+// and an addon bound there cannot see EndlessGetXpForStage.
+// Read-only: no lock, no allocation, no VM call; every pointer is validated.
+TargetRootEntry settle_target_root_return(luau_State* state, TargetRootEntry entry) noexcept
+{
+	if ((!entry.valid && !entry.instance_watch) || entry.closure == nullptr) return entry;
+	auto* const closure = static_cast<luau_Closure*>(entry.closure);
+	if (diagnostics::bad_read_ptr(closure, offsetof(luau_Closure, l.uprefs))
+		|| closure->isC || closure->l.p != entry.root_proto
+		|| closure->env == nullptr)
+	{
+		return entry;
+	}
+	entry.environment = closure->env;
+	entry.root_closure_environment = closure->env;
+
+	// Direct child prototypes of the root (same verified U43/U44 layout as
+	// collect_target_proto_graph_u43).
+	const auto* const proto_bytes = static_cast<const unsigned char*>(entry.root_proto);
+	if (diagnostics::bad_read_ptr(proto_bytes, de_proto_child_count_offset + sizeof(std::int32_t)))
+		return entry;
+	const void* const* children = nullptr;
+	std::int32_t child_count = 0;
+	std::memcpy(&children, proto_bytes + de_proto_children_offset, sizeof(children));
+	std::memcpy(&child_count, proto_bytes + de_proto_child_count_offset, sizeof(child_count));
+	if (child_count <= 0
+		|| static_cast<std::size_t>(child_count) > maximum_root_child_prototypes
+		|| diagnostics::bad_read_ptr(children,
+			static_cast<std::size_t>(child_count) * sizeof(void*)))
+	{
+		return entry;
+	}
+
+	// The root's dead register window, re-based on the current stack.
+	if (state == nullptr || entry.register_base_offset < 0 || entry.register_count == 0
+		|| diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->stack == nullptr || state->stack_last == nullptr)
+	{
+		return entry;
+	}
+	auto* const base = luau_restorestack(state, entry.register_base_offset);
+	if (base < state->stack || base + entry.register_count > state->stack_last
+		|| diagnostics::bad_read_ptr(base, entry.register_count * sizeof(luau_TValue)))
+	{
+		return entry;
+	}
+	RootEnvironmentAccumulator accumulator;
+	for (std::uint32_t i = 0; i != entry.register_count; ++i)
+	{
+		luau_Closure* child = nullptr;
+		if (!readable_lua_closure(base[i], child) || child == closure
+			|| diagnostics::bad_read_ptr(child, offsetof(luau_Closure, l.uprefs))
+			|| child->isC
+			|| !proto_is_direct_child(children, static_cast<std::size_t>(child_count), child->l.p))
+		{
+			continue;
+		}
+		accumulator.add(child->env);
+	}
+	const auto choice = accumulator.choose(closure->env);
+	entry.environment = choice.environment;
+	entry.environment_source = choice.source;
+	entry.child_closures = accumulator.child_closures;
+	return entry;
+}
+
+void queue_target_root_return(const TargetRootEntry& entry) noexcept
+{
+	constexpr std::size_t maximum_pending_root_returns = 64;
+	try
+	{
+		const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+		std::lock_guard lock(target_root_return_mutex);
+		auto existing = std::find_if(
+			pending_target_root_returns.begin(), pending_target_root_returns.end(),
+			[&](const auto& pending)
+			{
+				return pending.first.global_state == entry.global_state
+					&& pending.first.root_proto == entry.root_proto;
+			});
+		if (existing != pending_target_root_returns.end())
+		{
+			*existing = {entry, thread};
+		}
+		else if (pending_target_root_returns.size() < maximum_pending_root_returns)
+		{
+			pending_target_root_returns.push_back({entry, thread});
+		}
+		target_root_return_pending.store(true, std::memory_order_release);
+	}
+	catch (...)
+	{
+	}
+}
+
+void apply_target_root_returns(luau_State* state)
+{
+	if (state == nullptr || state->global_state == nullptr) return;
+	const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	std::vector<TargetRootEntry> ready;
+	{
+		std::lock_guard lock(target_root_return_mutex);
+		for (auto it = pending_target_root_returns.begin();
+			it != pending_target_root_returns.end();)
+		{
+			if (it->first.global_state == state->global_state && it->second == thread)
+			{
+				ready.push_back(it->first);
+				it = pending_target_root_returns.erase(it);
+			}
+			else ++it;
+		}
+		target_root_return_pending.store(
+			!pending_target_root_returns.empty(), std::memory_order_release);
+	}
+	for (const auto& entry : ready)
+	{
+		TargetModuleIdentity created;
+		void* load_environment = nullptr;
+		TargetRootReturnAction action = TargetRootReturnAction::not_a_target_root;
+		{
+			std::lock_guard generation_lock(generation_mutex);
+			const auto find_load = [&]()
+			{
+				return std::find_if(
+					target_module_identities.begin(), target_module_identities.end(),
+					[&](const TargetModuleIdentity& identity)
+					{
+						return identity.target_key == entry.target_key
+							&& identity.global_state == entry.global_state
+							&& identity.root_proto == entry.root_proto
+							&& !identity.runtime_root;
+					});
+			};
+			auto load = find_load();
+			if (load == target_module_identities.end()) continue;
+			load_environment = load->environment;
+			const bool desired = std::any_of(
+				active_chunks.begin(), active_chunks.end(), [&](const Chunk& chunk)
+				{
+					return chunk.kind == ScriptKind::TargetManagedAddon
+						&& chunk.target_key == entry.target_key;
+				});
+			// Re-checked here because the watch snapshot that admitted this
+			// return may predate a successful binding. A bound module stays
+			// bound: no rebind, no log line.
+			if (!target_root_return_watch_required(
+					desired,
+					target_key_bound_locked(entry.target_key, entry.global_state),
+					target_root_return_retry_spent(*load, active_generation)))
+			{
+				continue;
+			}
+			load->root_return_retry_spent = true;
+			load->root_return_retry_generation = active_generation;
+			action = record_target_root_return(
+				target_module_identities, entry.target_key, entry.global_state,
+				entry.root_proto, entry.environment, &created);
+			if (action != TargetRootReturnAction::rebind)
+			{
+				// Same environment as the failed binding: retrying cannot help.
+				// Unwatch this load until the next generation or natural load.
+				publish_target_execution_snapshot_locked();
+			}
+			if (action == TargetRootReturnAction::rebind)
+			{
+				PendingTargetAddonRefresh job{
+					created.target_key,
+					created.global_state,
+					created.manager,
+					{created.name_handle[0], created.name_handle[1]},
+					created.owner_thread,
+				};
+				auto existing = std::find_if(
+					pending_target_addon_refreshes.begin(),
+					pending_target_addon_refreshes.end(),
+					[&](const PendingTargetAddonRefresh& candidate)
+					{
+						return same_target_addon_context(
+							job.target_key, job.global_state, job.owner_thread,
+							candidate.target_key, candidate.global_state,
+							candidate.owner_thread);
+					});
+				if (existing == pending_target_addon_refreshes.end())
+					pending_target_addon_refreshes.push_back(job);
+				else *existing = job;
+				publish_target_execution_snapshot_locked();
+				target_addon_refresh_pending.store(true, std::memory_order_release);
+			}
+		}
+		if (action != TargetRootReturnAction::rebind) continue;
+		std::ostringstream observed;
+		observed << "RENOVICE TARGET ROOT RETURN key=" << std::hex << entry.target_key
+			<< std::dec << " vm=" << entry.global_state
+			<< " proto=" << entry.root_proto
+			<< " load_env=" << load_environment
+			<< " entry_env=" << entry.entry_environment
+			<< " root_closure_env=" << entry.root_closure_environment
+			<< " runtime_env=" << entry.environment
+			<< " env_source=" << root_environment_source_label(entry.environment_source)
+			<< " child_closures=" << entry.child_closures
+			<< " reason=unbound retry=once-per-generation"
+			<< " action=rebind-queued";
+		config::info(observed.str());
+	}
+}
+
+void vm_execute_detour(luau_State* state)
+{
+	const auto pause_root = inspect_pause_vm_root_execution(state);
+	const auto target_root = inspect_target_root_entry(state);
+	// R4 S4: execution evidence wakes a dormant retirement ledger before the
+	// stock execute (lease and mutex released on return).
+	note_lua_call_dormant_execution(state);
+	// Contract R13: an armed prototype entered natively (not by a Lua CALL)
+	// dispatches its luaCalls.before here, before the naked stock execute.
+	observe_native_entry_lua_call(state);
+	const bool target_observation_enabled = observe_target_addons.load(
+		std::memory_order_acquire);
+	std::uint64_t target_execution_key = 0;
+	{
+		// Snapshot ownership ends before stock VM execution. DE reports ordinary
+		// script errors with a native longjmp, which does not unwind C++ objects.
+		// No generation lease, mutex, TLS marker, vector, or scoped cleanup may
+		// therefore cross the stock interpreter call below.
+		auto generation_dispatch = target_observation_enabled
+			? generation_dispatch_gate.try_dispatch()
+			: GenerationDispatchGate::Lease{};
+		if (generation_dispatch
+			&& state != nullptr && state->ci != nullptr
+			&& state->ci->func != nullptr && state->global_state != nullptr
+			&& !diagnostics::bad_read_ptr(state->ci, luau_call_info_size())
+			&& !diagnostics::bad_read_ptr(state->ci->func, sizeof(luau_TValue)))
+		{
+			target_execution_key = target_key_for_published_closure(
+				state, *state->ci->func);
+		}
+	}
+	if (pause_root.valid)
+	{
+		std::ostringstream observed;
+		observed << "RENOVICE Scripts UI exact root ENTER key="
+			<< std::hex << pause_root.key << std::dec
+			<< " vm=" << pause_root.global_state
+			<< " proto=" << pause_root.root_proto
+			<< " runtime_env=" << pause_root.environment;
+		config::verbose_log(observed.str());
+	}
+	if (target_execution_key != 0)
+	{
+		log_native_hook_once(
+			state, target_execution_key, "target-execution.enter");
+	}
+
+	// This call is intentionally naked. A stock Lua error may longjmp out of it;
+	// all RENOVICE-owned objects and stateful markers have already been released.
+	reinterpret_cast<VmExecute>(vm_execute_hook.original)(state);
+
+	// Reached only on a normal root return: a DE error longjmps past this line.
+	if (target_root.valid || target_root.instance_watch)
+	{
+		const auto settled_root = settle_target_root_return(state, target_root);
+		capture_target_root_closures(state, settled_root);
+		decorate_target_exports_for_settled_root(state, settled_root);
+		if (target_root.valid) queue_target_root_return(settled_root);
+		if (target_root.instance_watch) note_lua_call_instance_settled(settled_root);
+	}
+
+	if (pause_root.valid)
+	{
+		const bool attached = decorate_pause_menu_environment(
+			pause_root.key, state, pause_root.environment,
+			"vm-exact-root-return");
+		std::ostringstream result;
+		result << "RENOVICE Scripts UI exact root RESULT "
+			<< (attached ? "PASS" : "FAIL")
+			<< " key=" << std::hex << pause_root.key << std::dec
+			<< " vm=" << pause_root.global_state
+			<< " proto=" << pause_root.root_proto
+			<< " runtime_env=" << pause_root.environment;
+		config::verbose(result.str());
+		if (attached)
+		{
+			std::lock_guard lock(generation_mutex);
+			for (auto& identity : pause_menu_identities)
+			{
+				if (identity.target_key == pause_root.key
+					&& identity.global_state == pause_root.global_state
+					&& identity.root_proto == pause_root.root_proto)
+				{
+					identity.pause_attached = true;
+				}
+			}
+		}
+	}
+
+	// The native VM routine is re-entrant. Without a manual depth marker (which
+	// a Lua longjmp could poison), exact base-frame identity is the authoritative
+	// proof that this is an outer, idle return where mutation is admissible.
+	const bool exact_idle_return = state != nullptr
+		&& !diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		&& state->ci != nullptr && state->base_ci != nullptr
+		&& state->ci == state->base_ci
+		&& inspect_lua_mutation_boundary(state)
+			== LuaMutationBoundaryBlocker::Ready;
+	if (!exact_idle_return) return;
+	clear_run_script_boundary_at_exact_idle(state);
+	clear_stock_native_finalize_at_exact_idle(state);
+	clear_native_call_boundary_at_exact_idle(state);
+	clear_callback_runtime_result_root_at_exact_idle(state);
+
+	if (target_root_return_pending.load(std::memory_order_acquire)
+		&& lua_execution_depth == 0)
+	{
+		// Root returns only record data under their own mutex; identity update
+		// and the queued rebind happen here, outside every native Lua caller.
+		apply_target_root_returns(state);
+	}
+	if (target_addon_refresh_pending.load(std::memory_order_acquire)
+		&& lua_execution_depth == 0)
+	{
+		// A natural target load can discover that existing VM-local roots need a
+		// destructive rebind. Do that only after this callback has released its
+		// generation; first-time additive binding still occurs synchronously in
+		// the loader so the first ability-card query can see it.
+		drain_pending_target_addons_for_vm(state);
+	}
+	maybe_sample_vm_memory(state);
+	maybe_sample_population(state);
+	maybe_poll_runtime_controls();
+	maybe_run_safe_runtime_tick(state);
+}
+
+void maybe_poll_runtime_controls() noexcept
+{
+	const auto callback = safe_runtime_control_poll.load(std::memory_order_acquire);
+	if (callback == nullptr)
+	{
+		return;
+	}
+	const auto expected_owner_thread = captured_owner_thread.load(
+		std::memory_order_acquire);
+	const auto boundary_owner_thread = static_cast<std::uint32_t>(
+		GetCurrentThreadId());
+	if (!safe_runtime_control_poll_ready(
+		expected_owner_thread,
+		boundary_owner_thread,
+		0,
+		lua_execution_depth,
+		safe_runtime_control_poll_running))
+	{
+		return;
+	}
+	const auto now_ms = static_cast<std::uint64_t>(GetTickCount64());
+	if (!safe_runtime_tick_due(
+		now_ms, previous_safe_runtime_control_poll_ms,
+		safe_runtime_tick_interval_ms))
+	{
+		return;
+	}
+	previous_safe_runtime_control_poll_ms = now_ms;
+	safe_runtime_control_poll_running = true;
+	try
+	{
+		callback();
+	}
+	catch (...)
+	{
+		config::log(
+			"RENOVICE safe runtime control poll caught an unexpected exception");
+	}
+	safe_runtime_control_poll_running = false;
+}
+
+void maybe_run_safe_runtime_tick(luau_State* state) noexcept
+{
+	const auto callback = safe_runtime_tick.load(std::memory_order_acquire);
+	if (callback == nullptr || state == nullptr
+		|| diagnostics::bad_read_ptr(state, sizeof(luau_State)))
+	{
+		return;
+	}
+	// V35 gated only the work inside drain(). The enclosing callback continued
+	// to tick bgscript and ordinary Pluto scripts on every accepted DE VM return.
+	// A live debugger capture caught that exact path during the UI freeze. Keep
+	// the entire callback dormant unless startup or an explicit reload is queued.
+	if (!runtime_work_pending())
+	{
+		return;
+	}
+	const auto expected_global_state = captured_global_state.load(
+		std::memory_order_acquire);
+	const auto expected_owner_thread = captured_owner_thread.load(
+		std::memory_order_acquire);
+	const auto boundary_owner_thread = static_cast<std::uint32_t>(
+		GetCurrentThreadId());
+	const auto blocker = safe_runtime_tick_boundary_blocker(
+		expected_global_state,
+		expected_owner_thread,
+		state->global_state,
+		boundary_owner_thread,
+		0,
+		lua_execution_depth,
+		true,
+		safe_runtime_tick_running);
+	if (blocker != SafeRuntimeTickBoundaryBlocker::Ready)
+	{
+		if (reload_pending())
+		{
+			const auto sequence = reload_request_sequence.load(
+				std::memory_order_acquire);
+			if (sequence != last_deferred_reload_sequence_logged
+				|| blocker != last_deferred_reload_blocker)
+			{
+				const char* reason = "unknown";
+				switch (blocker)
+				{
+				case SafeRuntimeTickBoundaryBlocker::MissingCapturedVm:
+					reason = "missing-captured-vm"; break;
+				case SafeRuntimeTickBoundaryBlocker::WrongVm:
+					reason = "wrong-vm"; break;
+				case SafeRuntimeTickBoundaryBlocker::MissingOwnerThread:
+					reason = "missing-owner-thread"; break;
+				case SafeRuntimeTickBoundaryBlocker::WrongOwnerThread:
+					reason = "wrong-owner-thread"; break;
+				case SafeRuntimeTickBoundaryBlocker::VmExecutionActive:
+					reason = "vm-execution-active"; break;
+				case SafeRuntimeTickBoundaryBlocker::RenoviceExecutionActive:
+					reason = "renovice-execution-active"; break;
+				case SafeRuntimeTickBoundaryBlocker::NotOuterInterpreterReturn:
+					reason = "not-outer-interpreter-return"; break;
+				case SafeRuntimeTickBoundaryBlocker::CallbackActive:
+					reason = "runtime-callback-active"; break;
+				case SafeRuntimeTickBoundaryBlocker::Ready:
+					reason = "ready"; break;
+				}
+				std::ostringstream deferred;
+				deferred << "RENOVICE reload DEFERRED boundary=outer-vm-return"
+					<< " sequence=" << sequence
+					<< " reason=" << reason
+					<< " expected_thread=" << expected_owner_thread
+					<< " boundary_thread=" << boundary_owner_thread
+					<< " expected_vm=" << expected_global_state
+					<< " boundary_vm=" << state->global_state
+					<< " vm_depth=0"
+					<< " renovice_depth=" << lua_execution_depth
+					<< " callback_running=" << (safe_runtime_tick_running ? 1 : 0)
+					<< " ci=" << state->ci << " base_ci=" << state->base_ci;
+				config::log(deferred.str());
+				last_deferred_reload_sequence_logged = sequence;
+				last_deferred_reload_blocker = blocker;
+			}
+		}
+		return;
+	}
+	const auto lua_blocker = inspect_lua_mutation_boundary(state);
+	if (lua_blocker != LuaMutationBoundaryBlocker::Ready)
+	{
+		if (reload_pending())
+		{
+			const auto sequence = reload_request_sequence.load(
+				std::memory_order_acquire);
+			if (sequence != last_deferred_lua_boundary_sequence_logged
+				|| lua_blocker != last_deferred_lua_boundary_blocker)
+			{
+				std::ostringstream deferred;
+				deferred << "RENOVICE reload DEFERRED boundary=lua-mutation-host"
+					<< " sequence=" << sequence
+					<< " reason=" << lua_mutation_boundary_label(lua_blocker)
+					<< " state=" << state
+					<< " status=" << static_cast<unsigned int>(state->status)
+					<< " intop=" << state->intop
+					<< " outtop=" << state->outtop
+					<< " ci=" << state->ci
+					<< " base_ci=" << state->base_ci;
+				config::log(deferred.str());
+				last_deferred_lua_boundary_sequence_logged = sequence;
+				last_deferred_lua_boundary_blocker = lua_blocker;
+			}
+		}
+		return;
+	}
+	ScopedSafeRuntimeTick runtime_tick_scope;
+	if (!first_safe_runtime_tick_logged.exchange(true, std::memory_order_acq_rel))
+	{
+		std::ostringstream first_tick;
+		first_tick << "RENOVICE pending transaction FIRST PASS mode=outer-vm-return"
+			<< " thread=" << boundary_owner_thread
+			<< " vm=" << state->global_state
+			<< " ci=" << state->ci
+			<< " base_ci=" << state->base_ci;
+		config::verbose(first_tick.str());
+	}
+	try
+	{
+		callback(state);
+	}
+	catch (...)
+	{
+		conout << "RENOVICE pending transaction caught an unexpected exception"
+			<< std::endl;
+		config::log(
+			"RENOVICE pending transaction caught an unexpected exception");
+	}
+}
+
+bool run_chunk(const Chunk& chunk, luau_State* boundary_state,
+	const std::string* lifecycle_key, void* execution_environment,
+	bool pass_global_argument, void* execution_manager,
+	const std::uint32_t* execution_name_handle, bool use_borrowed_closure_environment,
+	const char* multi_target_key = nullptr);
+
+bool ensure_callback_runtime(luau_State* state, void* manager,
+	const std::uint32_t* name_handle)
+{
+	const auto base_offset = luau_savestack(state, state->outtop);
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	getfield(state, -10000, callback_runtime_registry_key.c_str());
+	const bool ready = is_table(state->outtop[-1].type);
+	state->outtop = luau_restorestack(state, base_offset);
+	if (ready) return true;
+	Chunk runtime;
+	runtime.name = "embedded-callback-runtime-v45";
+	if (game_version >= GV(45, 0, 0))
+		runtime.bytes.assign(std::begin(callback_runtime_bytecode_u45), std::end(callback_runtime_bytecode_u45));
+	else if (game_version >= GV(44, 0, 0))
+        runtime.bytes.assign(std::begin(callback_runtime_bytecode_u44), std::end(callback_runtime_bytecode_u44));
+    else runtime.bytes.assign(std::begin(callback_runtime_bytecode), std::end(callback_runtime_bytecode));
+	const bool passed = run_chunk(runtime, state, &callback_runtime_registry_key,
+		nullptr, true, manager, name_handle, true);
+	trace_addon(state, 0, passed ? "damage.runtime.ready" : "damage.runtime.error",
+		"storage=embedded-dll bytes=" + std::to_string(runtime.bytes.size()));
+	return passed;
+}
+
+std::vector<const luau_GlobalState*> automatic_damage_failed_vms;
+
+bool ensure_automatic_damage_runtime(
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle)
+{
+	if (!universal_observer_requested(config::flags())) return true;
+	if (state == nullptr || state->outtop == nullptr
+		|| !ensure_diagnostic_trace_registry_root(state))
+	{
+		return false;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	getfield(state, -10000, automatic_damage_runtime_registry_key.c_str());
+	const bool ready = is_table(state->outtop[-1].type);
+	state->outtop = luau_restorestack(state, base_offset);
+	if (ready) return true;
+	if (std::find(automatic_damage_failed_vms.begin(), automatic_damage_failed_vms.end(),
+		state->global_state) != automatic_damage_failed_vms.end()) return false;
+
+	Chunk runtime;
+	runtime.name = "embedded-automatic-damage-runtime-v86";
+	if (game_version >= GV(45, 0, 0))
+		runtime.bytes.assign(std::begin(automatic_damage_runtime_bytecode_u45), std::end(automatic_damage_runtime_bytecode_u45));
+	else if (game_version >= GV(44, 0, 0))
+        runtime.bytes.assign(std::begin(automatic_damage_runtime_bytecode_u44), std::end(automatic_damage_runtime_bytecode_u44));
+    else runtime.bytes.assign(std::begin(automatic_damage_runtime_bytecode), std::end(automatic_damage_runtime_bytecode));
+	const bool passed = run_chunk(
+		runtime, state, &automatic_damage_runtime_registry_key,
+		nullptr, true, manager, name_handle, true);
+	if (!passed) automatic_damage_failed_vms.push_back(state->global_state);
+	std::ostringstream result;
+	result << "RENOVICE automatic damage runtime "
+		<< (passed ? "PASS" : "FAIL")
+		<< " build=V87 storage=embedded-dll bytes="
+		<< runtime.bytes.size()
+		<< " coverage=scripted-DamageDD-and-native-HUD-buffs";
+	config::info(result.str());
+	return passed;
+}
+
+bool reset_automatic_damage_runtime(luau_State* state)
+{
+	luau_TValue callback{};
+	if (!automatic_damage_runtime_method(state, "reset", callback)) return false;
+	return call_value(state, callback, nullptr, 0, "automaticDamage.reset");
+}
+
+bool clear_automatic_damage_runtime(luau_State* state)
+{
+	if (state == nullptr || state->outtop == nullptr || setfield == nullptr
+		|| getfield == nullptr || check_stack == nullptr)
+	{
+		return false;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 1);
+	auto* base = luau_restorestack(state, base_offset);
+	base->value.as_uintptr = 0;
+	base->type = LUAU_NIL;
+	state->outtop = base + 1;
+	setfield(state, -10000, automatic_damage_runtime_registry_key.c_str());
+	state->outtop = base;
+	getfield(state, -10000, automatic_damage_runtime_registry_key.c_str());
+	base = luau_restorestack(state, base_offset);
+	const bool cleared = base->type == LUAU_NIL;
+	state->outtop = base;
+	return cleared;
+}
+
+bool activate_target_addons(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle,
+	bool* deferred = nullptr
+);
+
+// BEGIN REPLACEMENT_SETTINGS_ACCESSOR (REPLACEMENT_SETTINGS_V1, 2026-09-30)
+// Read-only SCRIPT SETTINGS accessor for exact content-key replacement members
+// of a script package. Contract: renovice/replacement_settings_core.hpp and
+// OpenWF/CustomScripts/HOW_TO_ADD_SCRIPTS.md "Script settings in a
+// replacement". The accessor is a C closure stored under the DE native-name
+// hash of RENOVICE_SCRIPT_SETTINGS in the replacement module's load
+// environment (the environment the loader gave the undumped root closure),
+// installed at the natural load, before the root can run. This is the same
+// environment publication the generic target dispatcher uses; a VM-global
+// install is not visible to module code (V26 live negative, V27 record).
+// Its only upvalue is the content key as plain bits. Native code retains no
+// Lua object: values come from the committed process snapshot on every call
+// and each call returns a fresh table owned by the caller.
+constexpr const char* replacement_settings_return_root =
+	"RENOVICE.replacement-settings.return.v1";
+std::atomic<std::uint32_t> replacement_settings_call_failures{0};
+std::mutex replacement_settings_read_log_mutex;
+std::vector<std::pair<std::uint64_t, std::uint64_t>> replacement_settings_read_logged;
+constexpr std::size_t replacement_settings_read_log_limit = 256;
+
+int replacement_settings_accessor(luau_State* state);
+
+std::string replacement_settings_key_text(std::uint64_t key)
+{
+	char text[17]{};
+	std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(key));
+	return text;
+}
+
+struct ReplacementSettingsValueView
+{
+	const char* id = nullptr;
+	float value = 0.0f;
+	float stock = 0.0f;
+};
+static_assert(std::is_trivially_copyable_v<ReplacementSettingsValueView>);
+
+struct ReplacementSettingsBuildContext
+{
+	const ReplacementSettingsValueView* values = nullptr;
+	std::size_t count = 0;
+	luau_TValue result{};
+	bool completed = false;
+};
+static_assert(std::is_trivially_copyable_v<ReplacementSettingsBuildContext>);
+
+// Destructor-free: builds { [id] = { enabled = true, value, stock } } in the
+// calling VM, roots it in a temporary registry slot so the copied TValue stays
+// alive after the protected runner restores the stack, and reports it.
+void replacement_settings_build_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ReplacementSettingsBuildContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| check_stack == nullptr || luau_createtable == nullptr
+		|| luau_pushstring == nullptr || luau_settable == nullptr || setfield == nullptr
+		|| context->count > static_cast<std::size_t>(settings::maximum_values_per_package)
+		|| (context->count != 0 && context->values == nullptr)
+		|| check_stack(state, 8) == 0)
+	{
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	luau_createtable(state, 0, static_cast<int>(context->count));
+	for (std::size_t index = 0; index != context->count; ++index)
+	{
+		const auto& entry = context->values[index];
+		if (entry.id == nullptr) return;
+		luau_createtable(state, 0, 3);
+		if (!raw_table_set_bool(state, -1, "enabled", true)
+			|| !raw_table_set_number(state, -1, "value", entry.value)
+			|| !raw_table_set_number(state, -1, "stock", entry.stock))
+		{
+			return;
+		}
+		setfield(state, -2, entry.id);
+	}
+	auto* const base = luau_restorestack(state, base_offset);
+	state->outtop = base + 1;
+	const auto result = *base;
+	if (luau_pushstring(state, replacement_settings_return_root) == nullptr
+		|| !append_game_vm_stack_value(state, result)) return;
+	luau_settable(state, -10000);
+	context->result = result;
+	context->completed = true;
+}
+
+struct ReplacementSettingsClearContext
+{
+	bool completed = false;
+};
+static_assert(std::is_trivially_copyable_v<ReplacementSettingsClearContext>);
+
+void replacement_settings_clear_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ReplacementSettingsClearContext*>(raw_context);
+	if (context == nullptr || state == nullptr || setfield == nullptr) return;
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	if (!append_game_vm_stack_value(state, nil)) return;
+	setfield(state, -10000, replacement_settings_return_root);
+	context->completed = true;
+}
+
+bool clear_replacement_settings_return_root(luau_State* state) noexcept
+{
+	ReplacementSettingsClearContext context;
+	const auto result = de_vm_authority::run_current_vm_protected(
+		state, &replacement_settings_clear_leaf, &context);
+	return result.admitted && result.restored && result.status == 0 && context.completed;
+}
+
+void log_replacement_settings_call_failure(const char* reason) noexcept
+{
+	try
+	{
+		const auto count = replacement_settings_call_failures.fetch_add(1, std::memory_order_relaxed);
+		if (count < replacement_settings::maximum_logged_call_failures)
+		{
+			config::log(std::string("RENOVICE REPLACEMENT SETTINGS CALL FAIL reason=") + reason
+				+ " result=nil scope=call-local");
+		}
+		else if (count == replacement_settings::maximum_logged_call_failures)
+		{
+			config::log("RENOVICE REPLACEMENT SETTINGS CALL FAIL suppressed=further-failures");
+		}
+	}
+	catch (...)
+	{
+	}
+}
+
+// RENOVICE_SCRIPT_SETTINGS([key] [, knownSerial]) -> settings table or nil, serial
+// (nothing at all when the call resolves to no key). See plan_call().
+int replacement_settings_accessor(luau_State* state)
+{
+	try
+	{
+		if (state == nullptr || state->intop == nullptr || state->outtop == nullptr
+			|| check_stack == nullptr) return 0;
+		const auto* self = state->ci != nullptr && state->ci->func != nullptr
+			&& is_function(state->ci->func->type)
+			? reinterpret_cast<const luau_Closure*>(state->ci->func->value.as_uintptr)
+			: nullptr;
+		const std::uint64_t bound_key = self != nullptr && self->isC && self->nupvalues >= 1
+			? static_cast<std::uint64_t>(self->c.upvals[0].value.as_uintptr) : 0;
+		const int argument_count = luau_gettop(state);
+		const auto argument_kind = [&](int index) noexcept
+		{
+			using replacement_settings::ArgumentKind;
+			if (index >= argument_count) return ArgumentKind::Absent;
+			const auto type = state->intop[index].type;
+			if (type == LUAU_NIL) return ArgumentKind::Nil;
+			if (type == LUAU_NUMBER) return ArgumentKind::Number;
+			if ((type == LUAU_STRING || type == deployed_string_tag)
+				&& state->intop[index].value.as_uintptr != 0) return ArgumentKind::String;
+			return ArgumentKind::Other;
+		};
+		const auto first = argument_kind(0);
+		const auto second = argument_kind(1);
+		bool first_key_valid = false;
+		std::uint64_t first_key = 0;
+		if (first == replacement_settings::ArgumentKind::String
+			&& state->intop[0].value.as_uintptr <= (std::numeric_limits<std::uintptr_t>::max)() - 0x18)
+		{
+			const char* const text = reinterpret_cast<const char*>(state->intop[0].value.as_uintptr + 0x18);
+			char copy[17]{};
+			std::size_t length = 0;
+			while (length != sizeof(copy) && !diagnostics::bad_read_ptr(text + length, 1)
+				&& text[length] != '\0')
+			{
+				copy[length] = text[length];
+				++length;
+			}
+			first_key_valid = length == 16 && replacement_settings::parse_key_argument(
+				std::string_view(copy, length), first_key);
+		}
+		const auto plan = replacement_settings::plan_call(
+			bound_key, first, first_key_valid, first_key,
+			first == replacement_settings::ArgumentKind::Number ? state->intop[0].value.as_float : 0.0f,
+			second,
+			second == replacement_settings::ArgumentKind::Number ? state->intop[1].value.as_float : 0.0f);
+		if (plan.source == replacement_settings::CallKeySource::None) return 0;
+
+		// Reserve both C-result slots before creating any owning C++ object: a
+		// DE allocation error here follows the game's native error path without
+		// skipping a Renovice destructor (same rule as the SCRIPTS callbacks).
+		if (!check_stack(state, 2)) return 0;
+
+		luau_TValue result{};
+		result.type = LUAU_NIL;
+		luau_TValue serial{};
+		serial.type = LUAU_NUMBER;
+		bool built_table = false;
+		{
+			const auto snapshot = replacement_settings::committed();
+			if (snapshot == nullptr) return 0;
+			serial.value.as_float = replacement_settings::serial_number(snapshot->serial);
+			const auto* entry = snapshot->find(plan.key);
+			// Hot path: no entry, or the caller already holds this generation's
+			// table. No table, no protected leaf, no allocation.
+			if (entry != nullptr && entry->delivery != nullptr
+				&& !replacement_settings::caller_is_current(plan, snapshot->serial))
+			{
+				std::vector<ReplacementSettingsValueView> views;
+				views.reserve(entry->delivery->values.size());
+				for (const auto& value : entry->delivery->values)
+				{
+					views.push_back(ReplacementSettingsValueView{value.id.c_str(), value.value, value.stock});
+				}
+				ReplacementSettingsBuildContext build;
+				build.values = views.data();
+				build.count = views.size();
+				const auto built = de_vm_authority::run_current_vm_protected(
+					state, &replacement_settings_build_leaf, &build);
+				if (!built.admitted || !built.restored || built.status != 0 || !build.completed)
+				{
+					(void)clear_replacement_settings_return_root(state);
+					log_replacement_settings_call_failure("protected-build");
+					return 0;
+				}
+				result = build.result;
+				built_table = true;
+				if (config::diagnostics_mode() != config::DiagnosticsMode::off)
+				{
+					bool first_read = false;
+					{
+						std::lock_guard lock(replacement_settings_read_log_mutex);
+						const auto identity = std::make_pair(plan.key, snapshot->serial);
+						if (replacement_settings_read_logged.size() < replacement_settings_read_log_limit
+							&& std::find(replacement_settings_read_logged.begin(),
+								replacement_settings_read_logged.end(), identity)
+								== replacement_settings_read_logged.end())
+						{
+							replacement_settings_read_logged.push_back(identity);
+							first_read = true;
+						}
+					}
+					if (first_read)
+					{
+						std::ostringstream line;
+						line << "RENOVICE REPLACEMENT SETTINGS READ key="
+							<< replacement_settings_key_text(plan.key)
+							<< " source=" << (plan.source == replacement_settings::CallKeySource::Bound
+								? "bound" : "argument")
+							<< " serial=" << snapshot->serial
+							<< " values=" << views.size()
+							<< " package=" << entry->package
+							<< " vm=" << state->global_state
+							<< " once-per-key-and-serial=1";
+						config::diagnostic_log(line.str(), config::DiagnosticsMode::errors);
+					}
+				}
+			}
+		}
+		if (!append_game_vm_stack_value_reserved(state, result)
+			|| !append_game_vm_stack_value_reserved(state, serial))
+		{
+			if (built_table) (void)clear_replacement_settings_return_root(state);
+			log_replacement_settings_call_failure("result-slot");
+			return 0;
+		}
+		if (built_table && !clear_replacement_settings_return_root(state))
+		{
+			log_replacement_settings_call_failure("temporary-root-clear");
+		}
+		return 2;
+	}
+	catch (...)
+	{
+		// Native callbacks must never unwind through DE's VM.
+		log_replacement_settings_call_failure("native-exception");
+		return 0;
+	}
+}
+
+struct ReplacementSettingsInstallContext
+{
+	std::uint32_t name_handle[2]{};
+	std::uint64_t key = 0;
+	replacement_settings::SlotState slot = replacement_settings::SlotState::Foreign;
+	replacement_settings::InstallAction action = replacement_settings::InstallAction::RejectForeign;
+	void* environment = nullptr;
+	int stage = 0;
+	bool completed = false;
+	bool passed = false;
+};
+static_assert(std::is_trivially_copyable_v<ReplacementSettingsInstallContext>);
+
+// Destructor-free. Resolves the replacement's loaded root closure from the
+// module registry (exactly as remember_target_module_identity does), reads the
+// accessor slot of its environment and applies install_action().
+void replacement_settings_install_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ReplacementSettingsInstallContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| state->stack == nullptr || key_builder == nullptr || getfield == nullptr
+		|| check_stack == nullptr || luau_settable == nullptr
+		|| luau_pushcclosurek == nullptr || wf_hash == nullptr)
+	{
+		return;
+	}
+	if (check_stack(state, 8) == 0)
+	{
+		context->stage = 1;
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	char registry_key[0x110]{};
+	key_builder(registry_key, 0x104, context->name_handle);
+	getfield(state, -10000, registry_key);
+	auto* base = luau_restorestack(state, base_offset);
+	luau_Closure* closure = nullptr;
+	if (state->outtop != base + 1 || !readable_lua_closure(*base, closure)
+		|| closure->isC || closure->env == nullptr)
+	{
+		context->stage = 2;
+		context->completed = true;
+		return;
+	}
+	context->environment = closure->env;
+	if (!push_environment_table(state, closure->env, base + 1))
+	{
+		context->stage = 3;
+		context->completed = true;
+		return;
+	}
+	if (!raw_push_hashed_table_field_noexcept(
+		state, -1, replacement_settings::accessor_global_name))
+	{
+		context->stage = 4;
+		return;
+	}
+	base = luau_restorestack(state, base_offset);
+	if (state->outtop != base + 3)
+	{
+		context->stage = 5;
+		return;
+	}
+	const auto slot = *(base + 2);
+	luau_Closure* existing = nullptr;
+	if (slot.type == LUAU_NIL) context->slot = replacement_settings::SlotState::Empty;
+	else if (readable_lua_closure(slot, existing) && existing->isC
+		&& existing->c.func == &replacement_settings_accessor && existing->nupvalues >= 1)
+	{
+		const auto bound = static_cast<std::uint64_t>(existing->c.upvals[0].value.as_uintptr);
+		context->slot = bound == context->key ? replacement_settings::SlotState::OwnSameKey
+			: bound == 0 ? replacement_settings::SlotState::OwnUnbound
+			: replacement_settings::SlotState::OwnOtherKey;
+	}
+	else context->slot = replacement_settings::SlotState::Foreign;
+	context->action = replacement_settings::install_action(context->slot);
+	state->outtop = base + 2; // environment table on top
+	if (context->action == replacement_settings::InstallAction::Keep)
+	{
+		context->passed = true;
+		context->completed = true;
+		return;
+	}
+	if (context->action == replacement_settings::InstallAction::RejectForeign)
+	{
+		context->completed = true;
+		return;
+	}
+	const std::uint64_t bound_key =
+		context->action == replacement_settings::InstallAction::Install ? context->key : 0;
+	luau_TValue name{};
+	name.value.as_bool = wf_hash(replacement_settings::accessor_global_name);
+	name.type = LUAU_BOOL;
+	luau_TValue upvalue{};
+	upvalue.value.as_uintptr = static_cast<std::uintptr_t>(bound_key);
+	upvalue.type = LUAU_LIGHTUSERDATA;
+	if (!append_game_vm_stack_value_reserved(state, name)
+		|| !append_game_vm_stack_value_reserved(state, upvalue))
+	{
+		context->stage = 6;
+		return;
+	}
+	luau_pushcclosurek(state, &replacement_settings_accessor,
+		"RENOVICE replacement settings accessor", 1, nullptr);
+	base = luau_restorestack(state, base_offset);
+	if (state->outtop != base + 4 || !is_function((base + 3)->type))
+	{
+		context->stage = 7;
+		return;
+	}
+	luau_settable(state, -3);
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 2;
+	if (!raw_push_hashed_table_field_noexcept(
+		state, -1, replacement_settings::accessor_global_name))
+	{
+		context->stage = 8;
+		return;
+	}
+	base = luau_restorestack(state, base_offset);
+	luau_Closure* installed = nullptr;
+	context->passed = state->outtop == base + 3
+		&& readable_lua_closure(*(base + 2), installed)
+		&& installed->isC && installed->c.func == &replacement_settings_accessor
+		&& installed->nupvalues >= 1
+		&& static_cast<std::uint64_t>(installed->c.upvals[0].value.as_uintptr) == bound_key;
+	context->stage = context->passed ? 0 : 9;
+	context->completed = true;
+}
+
+}
+
+void publish_replacement_settings_accessor(
+	luau_State* state,
+	const std::uint32_t* name_handle,
+	std::uint64_t key,
+	const char* trigger) noexcept
+{
+	try
+	{
+		if (state == nullptr || name_handle == nullptr || key == 0
+			|| diagnostics::bad_read_ptr(state, sizeof(luau_State))) return;
+		// No entry: no VM access at all, so replacements without declarations
+		// (and every setup without such packages) behave exactly as before.
+		const auto snapshot = replacement_settings::committed();
+		const auto* entry = snapshot != nullptr ? snapshot->find(key) : nullptr;
+		if (entry == nullptr) return;
+		std::ostringstream line;
+		line << "RENOVICE REPLACEMENT SETTINGS ACCESSOR";
+		const auto key_hex = [&](std::ostringstream& out)
+		{
+			out << replacement_settings_key_text(key);
+		};
+		if (!vm_loader_may_drain_pending(lua_execution_depth))
+		{
+			// A load nested in RENOVICE's own chunk execution is not an
+			// independent safe point; the module keeps its compiled values
+			// until its next natural load or F9.
+			line << " DEFER trigger=" << (trigger != nullptr ? trigger : "unknown") << " key=";
+			key_hex(line);
+			line << " reason=nested-renovice-execution scope=module-local values=compiled";
+			config::log(line.str());
+			return;
+		}
+		ReplacementSettingsInstallContext context{};
+		context.name_handle[0] = name_handle[0];
+		context.name_handle[1] = name_handle[1];
+		context.key = key;
+		const auto result = de_vm_authority::run_current_vm_protected(
+			state, &replacement_settings_install_leaf, &context);
+		const bool protected_ok = result.admitted && result.restored && result.status == 0
+			&& context.completed;
+		if (protected_ok && context.action == replacement_settings::InstallAction::Keep
+			&& context.passed) return;
+		const char* verdict = !protected_ok ? "FAIL"
+			: context.action == replacement_settings::InstallAction::RejectForeign ? "REJECT"
+			: context.passed ? "PASS" : "FAIL";
+		line << ' ' << verdict << " trigger=" << (trigger != nullptr ? trigger : "unknown") << " key=";
+		key_hex(line);
+		line << " package=" << entry->package
+			<< " member=" << entry->member
+			<< " vm=" << state->global_state
+			<< " env=" << context.environment
+			<< " action=" << (protected_ok
+				? replacement_settings::install_action_label(context.action) : "not-applied")
+			<< " stage=" << context.stage
+			<< " admitted=" << (result.admitted ? 1 : 0)
+			<< " status=" << result.status
+			<< " name=" << replacement_settings::accessor_global_name;
+		if (!context.passed)
+		{
+			line << " scope=module-local values=compiled";
+		}
+		config::info(line.str());
+	}
+	catch (...)
+	{
+		config::log("RENOVICE REPLACEMENT SETTINGS ACCESSOR FAIL reason=native-exception scope=module-local");
+	}
+}
+
+namespace
+{
+// END REPLACEMENT_SETTINGS_ACCESSOR
+
+enum class LoaderDetourDisposition : std::uint8_t
+{
+	Return,
+	RethrowStockError,
+};
+
+struct LoaderDetourOutcome
+{
+	LoaderDetourDisposition disposition = LoaderDetourDisposition::Return;
+	luau_State* state = nullptr;
+	int status = 0;
+	bool value = false;
+};
+static_assert(std::is_trivially_copyable_v<LoaderDetourOutcome>);
+
+LoaderDetourOutcome loader_detour_owned(
+	luau_State* loader_state,
+	void* manager,
+	void* descriptor)
+{
+	// The pause-menu fingerprint is always observed at the natural module-load
+	// boundary. It does no file polling and only decorates a positive semantic
+	// match. Addon targets continue to use their exact body-key association.
+	const auto target_boundary = inspect_target_load(descriptor);
+	dump_pause_menu_body_once(target_boundary, descriptor);
+	ScopedPauseLoadBoundary pause_load_scope(
+		target_boundary.pause_menu,
+		target_boundary.key,
+		target_boundary.name_handle);
+	if (target_boundary.pause_menu)
+	{
+		std::ostringstream entered;
+		entered << "RENOVICE Scripts UI load ENTER key=" << std::hex
+			<< target_boundary.key << std::dec
+			<< " thread=" << GetCurrentThreadId();
+		config::verbose(entered.str());
+	}
+	replacements::begin_module_load(
+		manager, descriptor, target_boundary.valid ? target_boundary.key : 0);
+	if (!context_ready.load(std::memory_order_acquire) && descriptor != nullptr
+		&& !diagnostics::bad_read_ptr(descriptor, 0x60))
+	{
+		std::lock_guard lock(capture_mutex);
+		if (!context_ready.load(std::memory_order_relaxed))
+		{
+			void* name_object = *reinterpret_cast<void**>(
+				reinterpret_cast<unsigned char*>(descriptor) + 0x08);
+				void* environment = *reinterpret_cast<void**>(
+					reinterpret_cast<unsigned char*>(descriptor) + 0x58);
+				if (environment != nullptr && diagnostics::bad_read_ptr(environment, 0x10))
+				{
+					environment = nullptr;
+				}
+			if (name_object != nullptr && !diagnostics::bad_read_ptr(name_object, 0x30))
+			{
+				void** first_pointer = reinterpret_cast<void**>(
+					reinterpret_cast<unsigned char*>(name_object) + 0x10);
+				auto* second = reinterpret_cast<std::uint32_t*>(
+					reinterpret_cast<unsigned char*>(name_object) + 0x2c);
+				if (!diagnostics::bad_read_ptr(first_pointer, sizeof(*first_pointer))
+					&& *first_pointer != nullptr
+					&& !diagnostics::bad_read_ptr(*first_pointer, sizeof(std::uint32_t))
+					&& !diagnostics::bad_read_ptr(second, sizeof(*second)))
+				{
+					captured_name_handle[0] = *reinterpret_cast<std::uint32_t*>(*first_pointer);
+					captured_name_handle[1] = *second;
+					captured_environment = environment;
+					captured_manager = manager;
+					context_ready.store(true, std::memory_order_release);
+					if (config::verbose_enabled()) conout << "RENOVICE Inject captured live manager=" << manager
+						<< " environment=" << environment << std::endl;
+				}
+			}
+		}
+	}
+	const auto loader_result = invoke_stock_loader_protected(
+		loader_state, manager, descriptor,
+		StockLoaderErrorPolicy::PreserveForStockRethrow);
+	replacements::complete_module_load(manager, descriptor);
+	if (loader_result.admitted && loader_result.status != 0)
+	{
+		// Keep DE's error TValue and activation exactly as Loader left them. The
+		// outer wrapper rethrows only after this function's pause/load ownership
+		// and every other C++ local have been destroyed.
+		return {
+			LoaderDetourDisposition::RethrowStockError,
+			loader_state,
+			loader_result.status,
+			false,
+		};
+	}
+	const bool result = loader_result.admitted && loader_result.restored
+		&& loader_result.status == 0 && loader_result.returned
+		&& loader_result.value;
+	if (context_ready.load(std::memory_order_acquire)
+		&& captured_global_state.load(std::memory_order_acquire) == nullptr
+		&& manager == captured_manager && manager != nullptr
+		&& !diagnostics::bad_read_ptr(manager, 0x28))
+	{
+		auto* manager_state = *reinterpret_cast<luau_State**>(
+			reinterpret_cast<unsigned char*>(manager) + 0x20);
+		if (manager_state != nullptr
+			&& !diagnostics::bad_read_ptr(manager_state, sizeof(luau_State))
+			&& manager_state->global_state != nullptr)
+		{
+			captured_global_state.store(
+				manager_state->global_state, std::memory_order_release);
+			captured_owner_thread.store(
+				static_cast<std::uint32_t>(GetCurrentThreadId()),
+				std::memory_order_release);
+			std::ostringstream captured;
+			captured << "RENOVICE safe runtime tick VM captured after loader return"
+				<< " thread=" << GetCurrentThreadId()
+				<< " vm=" << manager_state->global_state;
+			config::info(captured.str());
+		}
+	}
+	if (vm_loader_may_drain_pending(lua_execution_depth)
+		&& manager != nullptr && !diagnostics::bad_read_ptr(manager, 0x28))
+	{
+		auto* state = *reinterpret_cast<luau_State**>(
+			reinterpret_cast<unsigned char*>(manager) + 0x20);
+		if (!universal_observer_requested(config::flags())
+			&& diagnostic_root_cleanup_pending.load(std::memory_order_acquire)
+			&& !clear_diagnostic_module_roots_for_vm(state))
+		{
+			config::log(
+				"RENOVICE diagnostics lifecycle DEFER reason=foreign-vm-prototype-root-release");
+		}
+		if (result && target_boundary.pause_menu)
+		{
+			remember_pause_menu_identity(
+				target_boundary.key, state, manager, target_boundary.name_handle);
+		}
+		if (result && target_boundary.addon_target)
+		{
+			remember_target_script_binding(target_boundary.key, state);
+			remember_target_module_identity(
+				target_boundary.key, state, manager, target_boundary.name_handle);
+		}
+		if (result && target_boundary.engine_param_module)
+		{
+			remember_engine_param_module(
+				target_boundary.key, state, target_boundary.name_handle);
+		}
+		if (result && target_boundary.diagnostic_damage_source)
+		{
+			remember_diagnostic_module_identity(
+				target_boundary.key, state, target_boundary.name_handle);
+			if (!ensure_automatic_damage_runtime(
+					state, manager, target_boundary.name_handle)
+				&& !automatic_damage_runtime_failure_logged.exchange(
+					true, std::memory_order_relaxed))
+			{
+				config::diagnostic_log(
+					"RENOVICE AUTO_DAMAGE build=V79 event=runtime-failure phase=module-load",
+					config::DiagnosticsMode::errors);
+			}
+		}
+		replacements::drain_pending_for_vm(state);
+		// REPLACEMENT_SETTINGS_V1: after a successful natural load whose undump
+		// used replacement bytes, before the module root can run.
+		std::uint64_t replacement_settings_key = 0;
+		std::uint32_t replacement_settings_name_handle[2]{};
+		if (result && replacements::completed_replacement_load(
+			descriptor, replacement_settings_key, replacement_settings_name_handle))
+		{
+			publish_replacement_settings_accessor(
+				state, replacement_settings_name_handle, replacement_settings_key, "load");
+		}
+		bool target_generation_ready = false;
+		bool target_generation_deferred = false;
+		if (target_addon_may_activate(result, target_boundary.addon_target, lua_execution_depth))
+		{
+			target_generation_ready = activate_target_addons(
+				target_boundary.key, state, manager, target_boundary.name_handle,
+				&target_generation_deferred);
+		}
+		if (target_generation_deferred) queue_target_addon_refreshes();
+		if (result && target_boundary.addon_target && target_generation_ready
+			&& retracted_cached_card_export_decorator_enabled.load(
+				std::memory_order_acquire))
+		{
+			decorate_target_card_export(
+				target_boundary.key, state, target_boundary.name_handle);
+		}
+	}
+	if (target_boundary.pause_menu)
+	{
+		std::ostringstream exited;
+		exited << "RENOVICE Scripts UI load EXIT key=" << std::hex
+			<< target_boundary.key << std::dec
+			<< " result=" << (result ? "PASS" : "FAIL")
+			<< " Initialize_assignments="
+			<< active_pause_load_boundary.initialize_assignments;
+		config::info(exited.str());
+	}
+	return {LoaderDetourDisposition::Return, nullptr, 0, result};
+}
+
+bool loader_detour(void* manager, void* descriptor)
+{
+	// Before DE_VM_AUTHORITY is installed (the hook is created earlier during
+	// startup), forward through the exact stock path with no C++ owner alive.
+	// Once authority is ready every Loader call is caught by the shared raw
+	// boundary below.
+	auto* const original = reinterpret_cast<Loader>(loader_hook.original);
+	if (original == nullptr) return false;
+	if (!de_vm_authority::ready() || manager == nullptr
+		|| diagnostics::bad_read_ptr(manager, 0x28))
+	{
+		return original(manager, descriptor);
+	}
+	auto* const state = *reinterpret_cast<luau_State**>(
+		reinterpret_cast<unsigned char*>(manager) + 0x20);
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State)))
+	{
+		return original(manager, descriptor);
+	}
+
+	const auto outcome = loader_detour_owned(state, manager, descriptor);
+	if (outcome.disposition == LoaderDetourDisposition::RethrowStockError)
+	{
+		de_vm_authority::rethrow_current_vm_error(outcome.state, outcome.status);
+	}
+	return outcome.value;
+}
+
+bool run_chunk(
+	const Chunk& chunk,
+	luau_State* boundary_state,
+	const std::string* lifecycle_key = nullptr,
+	void* execution_environment = nullptr,
+	bool pass_global_argument = true,
+	void* execution_manager = nullptr,
+	const std::uint32_t* execution_name_handle = nullptr,
+	bool use_borrowed_closure_environment = false,
+	const char* multi_target_key // default: forward declaration above
+)
+{
+	std::lock_guard execution_lock(lua_execution_mutex);
+	ScopedExecutionDepth execution_depth;
+	void* manager = execution_manager != nullptr ? execution_manager : captured_manager;
+	std::uint32_t name_handle[2]{};
+	if (execution_name_handle != nullptr
+		&& !diagnostics::bad_read_ptr(execution_name_handle, sizeof(name_handle)))
+	{
+		name_handle[0] = execution_name_handle[0];
+		name_handle[1] = execution_name_handle[1];
+	}
+	else
+	{
+		name_handle[0] = captured_name_handle[0];
+		name_handle[1] = captured_name_handle[1];
+	}
+	if (manager == nullptr || diagnostics::bad_read_ptr(manager, 0x28))
+	{
+		if (config::logging_enabled()) conout << "RENOVICE Inject skipped " << chunk.name << ": manager unavailable" << std::endl;
+		return false;
+	}
+	auto* manager_state = *reinterpret_cast<luau_State**>(
+		reinterpret_cast<unsigned char*>(manager) + 0x20);
+	if (manager_state == nullptr || diagnostics::bad_read_ptr(manager_state, sizeof(luau_State)))
+	{
+		if (config::logging_enabled()) conout << "RENOVICE Inject skipped " << chunk.name << ": manager state unavailable" << std::endl;
+		return false;
+	}
+	const bool boundary_readable = boundary_state != nullptr
+		&& !diagnostics::bad_read_ptr(boundary_state, sizeof(luau_State));
+	const bool shared_global = boundary_readable
+		&& manager_state->global_state != nullptr
+		&& manager_state->global_state == boundary_state->global_state;
+	if (!valid_execution_boundary(true, boundary_readable, shared_global))
+	{
+		conout << "RENOVICE Inject skipped " << chunk.name
+			<< ": current DE execution boundary is not in the captured manager VM" << std::endl;
+		return false;
+	}
+	const auto lua_blocker = inspect_lua_mutation_boundary(boundary_state);
+	if (lua_blocker != LuaMutationBoundaryBlocker::Ready)
+	{
+		conout << "RENOVICE Inject skipped " << chunk.name
+			<< ": Lua mutation boundary "
+			<< lua_mutation_boundary_label(lua_blocker) << std::endl;
+		return false;
+	}
+
+	void* game_buffer = game_allocate(chunk.bytes.size(), 0);
+	if (game_buffer == nullptr || IsBadWritePtr(game_buffer, chunk.bytes.size()))
+	{
+		conout << "RENOVICE Inject skipped " << chunk.name << ": game allocation failed" << std::endl;
+		return false;
+	}
+	std::memcpy(game_buffer, chunk.bytes.data(), chunk.bytes.size());
+
+	alignas(16) unsigned char fabricated_name_object[0x40]{};
+	alignas(16) unsigned char fabricated_descriptor[0x60]{};
+	std::uint32_t fabricated_name_part = name_handle[0];
+	*reinterpret_cast<void**>(fabricated_name_object + 0x10) = &fabricated_name_part;
+	*reinterpret_cast<std::uint32_t*>(fabricated_name_object + 0x2c) = name_handle[1];
+
+	*reinterpret_cast<void**>(fabricated_descriptor + 0x08) = fabricated_name_object;
+	*reinterpret_cast<void**>(fabricated_descriptor + 0x38) = game_buffer;
+	*reinterpret_cast<std::uint32_t*>(fabricated_descriptor + 0x40)
+		= static_cast<std::uint32_t>(chunk.bytes.size());
+	*reinterpret_cast<void**>(fabricated_descriptor + 0x58)
+		= execution_environment != nullptr ? execution_environment : captured_environment;
+
+	const auto result = run_guarded(
+		boundary_state,
+		manager,
+		fabricated_descriptor,
+		name_handle,
+		lifecycle_key == nullptr ? nullptr : lifecycle_key->c_str(),
+		pass_global_argument,
+		use_borrowed_closure_environment,
+		multi_target_key,
+		use_borrowed_closure_environment ? execution_environment : nullptr);
+	if (result.completed && result.registry_restored)
+	{
+		std::ostringstream success;
+		success << "RENOVICE Inject PASS " << chunk.name;
+		if (multi_target_key != nullptr) success << " target=" << multi_target_key;
+		success
+			<< " closure_tag=" << result.closure_tag
+			<< " pcall=" << result.protected_call_result
+			<< " result_tag=" << result.result_tag
+			<< " exact_env=" << result.exact_environment_used
+			<< " env=" << result.borrowed_environment;
+		config::verbose(success.str());
+		return true;
+	}
+	else if (result.fault_code != 0)
+	{
+		conout << "RENOVICE Inject FAULT " << chunk.name
+			<< " stage=" << result.fault_stage
+			<< " exception_code=" << static_cast<std::uint32_t>(result.fault_code)
+			<< " address=" << result.fault_address
+			<< " registry_restored=" << result.registry_restored << std::endl;
+	}
+	else
+	{
+		conout << "RENOVICE Inject FAIL " << chunk.name
+			<< " closure_tag=" << result.closure_tag
+			<< " pcall=" << result.protected_call_result
+			<< " result_tag=" << result.result_tag
+			<< " registry_restored=" << result.registry_restored << std::endl;
+		std::ostringstream failure;
+		failure << "RENOVICE Inject FAIL " << chunk.name;
+		if (multi_target_key != nullptr)
+		{
+			failure << " target=" << multi_target_key << " multi_target_reason="
+				<< multi_target_select_failure_label(result.multi_target_failure);
+		}
+		failure
+			<< " fault_stage=" << result.fault_stage
+			<< " fault_code=" << result.fault_code
+			<< " closure_tag=" << result.closure_tag
+			<< " pcall=" << result.protected_call_result
+			<< " result_tag=" << result.result_tag
+			<< " registry_restored=" << result.registry_restored;
+		if (result.error_tag >= 0)
+		{
+			failure << " error_tag=" << result.error_tag
+				<< " error=\"" << result.error_text << '"';
+		}
+		config::log(failure.str());
+	}
+	if (failed_chunk_has_lifecycle_root_to_release(
+		lifecycle_key != nullptr, result.lifecycle_stored))
+	{
+		AddonRecord failed;
+		failed.name = chunk.name;
+		failed.registry_key = *lifecycle_key;
+		failed.generation = active_generation;
+		failed.global_state = boundary_state == nullptr
+			? nullptr : boundary_state->global_state;
+		failed.owner_thread = GetCurrentThreadId();
+		if (!lifecycle_operation(boundary_state, failed, nullptr))
+		{
+			conout << "RENOVICE ADDON FATAL: failed lifecycle root could not be released" << std::endl;
+			subsystem_enabled.store(false, std::memory_order_release);
+		}
+	}
+	else if (lifecycle_key != nullptr)
+	{
+		config::log("RENOVICE addon lifecycle release SKIP addon=" + chunk.name
+			+ " reason=no-stored-root");
+	}
+	return false;
+}
+
+bool activate_target_addons_locked(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle,
+	bool current_thread_borrows_generation,
+	bool* deferred
+)
+{
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->global_state == nullptr || manager == nullptr
+		|| name_handle == nullptr)
+	{
+		return false;
+	}
+	if (inspect_lua_mutation_boundary(state)
+		!= LuaMutationBoundaryBlocker::Ready)
+	{
+		return false;
+	}
+	const auto owner_thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	void* const global_state = state->global_state;
+
+	std::vector<const Chunk*> desired;
+	for (const auto& chunk : active_chunks)
+	{
+		if (chunk.kind == ScriptKind::TargetManagedAddon
+			&& chunk.target_key == target_key)
+		{
+			desired.push_back(&chunk);
+		}
+	}
+
+	std::vector<TargetAddonRecord> current;
+	for (const auto& addon : active_target_addons)
+	{
+		if (same_target_addon_context(
+			target_key, global_state, owner_thread,
+			addon.target_key, addon.global_state, addon.owner_thread))
+		{
+			current.push_back(addon);
+		}
+	}
+	std::sort(current.begin(), current.end(), [](const auto& lhs, const auto& rhs)
+	{
+		return lhs.addon.name < rhs.addon.name;
+	});
+
+	// Resolve the target module's exact shared table before executing addon
+	// bytecode. The optional trace bridge is installed only in explicit
+	// Diagnostics mode; normal gameplay keeps the same addon identity without
+	// a per-callback native logging bridge.
+	std::uintptr_t current_shared_table_identity = 0;
+	// Latest identity of this module in this VM: the runtime root instance when
+	// its root returned in a new environment, otherwise the loader identity.
+	void* target_environment = nullptr;
+	if (!desired.empty())
+	{
+		if (!ensure_callback_runtime(state, manager, name_handle)) return false;
+		for (auto identity = target_module_identities.rbegin();
+			identity != target_module_identities.rend(); ++identity)
+		{
+			if (identity->target_key == target_key
+				&& identity->global_state == global_state)
+			{
+				target_environment = identity->environment;
+				break;
+			}
+		}
+		if (!prepare_target_shared_table(
+			target_key, state, target_environment,
+			current_shared_table_identity))
+		{
+			conout << "RENOVICE TARGET ADDON ROLLBACK shared table unavailable: key="
+				<< std::hex << target_key << std::dec << std::endl;
+			return false;
+		}
+		if (!install_target_hook_registry_dispatcher(
+			state, target_environment, target_key))
+		{
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON ROLLBACK registry dispatcher unavailable: key="
+				<< std::hex << target_key << std::dec;
+			config::info(failure.str());
+			return false;
+		}
+
+		bool exact_name_and_content_match = current.size() == desired.size();
+		bool exact_shared_table_match = exact_name_and_content_match;
+		for (std::size_t i = 0;
+			exact_name_and_content_match && i != desired.size(); ++i)
+		{
+			const auto content_key = replacements::body_key(std::string_view(
+				reinterpret_cast<const char*>(desired[i]->bytes.data()),
+				desired[i]->bytes.size()));
+			// ADDON_SETTINGS_V1: the settings identity joins the reuse identity,
+			// so a settings-only change re-activates unchanged bytes.
+			const std::string desired_settings_identity = desired[i]->settings
+				? desired[i]->settings->identity : std::string();
+			const bool binding_reusable = settings::target_addon_binding_reusable(
+				current[i].addon.name == desired[i]->name,
+				current[i].content_key == content_key,
+				true, current[i].settings_identity, desired_settings_identity);
+			exact_name_and_content_match = binding_reusable
+				&& current[i].bound_environment == target_environment;
+			exact_shared_table_match = exact_shared_table_match
+				&& current[i].settings_identity == desired_settings_identity
+				&& same_target_addon_generation(
+					current[i].content_key, current[i].shared_table_identity,
+					content_key, current_shared_table_identity);
+		}
+		const auto generation_action = classify_target_addon_generation_action(
+			exact_name_and_content_match, exact_shared_table_match);
+		if (target_addon_action_requires_exclusive_mutation(
+			current_thread_borrows_generation, !current.empty(), generation_action))
+		{
+			if (deferred != nullptr) *deferred = true;
+			std::ostringstream message;
+			message << "RENOVICE TARGET ADDON DEFER key=" << std::hex << target_key
+				<< std::dec << " reason=destructive-generation-replacement";
+			config::log(message.str());
+			return false;
+		}
+		if (generation_action == TargetAddonGenerationAction::reuse)
+		{
+			return true;
+		}
+		if (generation_action == TargetAddonGenerationAction::reactivate_roots)
+		{
+			const auto transaction = reactivate_addon_generation(
+				current,
+				[&](const TargetAddonRecord& addon)
+				{
+					return lifecycle_operation(state, addon.addon, "cleanup");
+				},
+				[&](const TargetAddonRecord& addon)
+				{
+					return lifecycle_operation(
+						state, addon.addon, "activate", addon.settings.get());
+				});
+			if (transaction != TransactionResult::Committed)
+			{
+				const bool fatal = transaction == TransactionResult::RollbackFailed;
+				const char* cause = transaction == TransactionResult::CleanupRejected
+					? "cleanup-rejected"
+					: transaction == TransactionResult::ActivationRejected
+						? "activation-rejected"
+						: "rollback-failed";
+				std::ostringstream failure;
+				failure << "RENOVICE TARGET ADDON "
+					<< (fatal ? "FATAL" : "ROLLBACK")
+					<< " key=" << std::hex << target_key << std::dec
+					<< " reason=existing-root-reactivation-"
+					<< cause;
+				config::info(failure.str());
+				if (fatal) subsystem_enabled.store(false, std::memory_order_release);
+				return false;
+			}
+			for (auto& addon : current)
+			{
+				addon.shared_table_identity = current_shared_table_identity;
+			}
+			active_target_addons.erase(std::remove_if(
+				active_target_addons.begin(), active_target_addons.end(),
+				[&](const TargetAddonRecord& addon)
+				{
+					return same_target_addon_context(
+						target_key, global_state, owner_thread,
+						addon.target_key, addon.global_state, addon.owner_thread);
+				}), active_target_addons.end());
+			active_target_addons.insert(
+				active_target_addons.end(), current.begin(), current.end());
+			publish_target_execution_snapshot_locked();
+			std::ostringstream success;
+			success << "RENOVICE TARGET ADDON REBIND PASS key=" << std::hex
+				<< target_key << std::dec << " addons=" << current.size()
+				<< " mode=existing-registry-roots shared_table="
+				<< reinterpret_cast<void*>(current_shared_table_identity);
+			config::verbose(success.str());
+			return true;
+		}
+	}
+	else if (current.empty())
+	{
+		return true;
+	}
+	else if (target_addon_action_requires_exclusive_mutation(
+		current_thread_borrows_generation, true,
+		TargetAddonGenerationAction::replace_roots))
+	{
+		if (deferred != nullptr) *deferred = true;
+		std::ostringstream message;
+		message << "RENOVICE TARGET ADDON DEFER key=" << std::hex << target_key
+			<< std::dec << " reason=destructive-generation-removal";
+		config::log(message.str());
+		return false;
+	}
+
+	std::vector<TargetAddonRecord> staged;
+	char multi_target_key_text[17]{};
+	format_target_key_text(target_key, multi_target_key_text);
+	for (const auto* chunk : desired)
+	{
+		TargetAddonRecord candidate;
+		candidate.addon.name = chunk->name;
+		candidate.addon.registry_key = "__RENOVICE_TARGET_ADDON_"
+			+ std::to_string(next_target_addon_identity++);
+		candidate.addon.generation = active_generation;
+		candidate.addon.global_state = global_state;
+		candidate.addon.owner_thread = owner_thread;
+		candidate.target_key = target_key;
+		candidate.content_key = replacements::body_key(std::string_view(
+			reinterpret_cast<const char*>(chunk->bytes.data()), chunk->bytes.size()));
+		candidate.settings = chunk->settings;
+		candidate.settings_identity = chunk->settings ? chunk->settings->identity : std::string();
+		// The successful bridge install above proved the exact `_T` identity
+		// against which this chunk is about to execute.
+		candidate.shared_table_identity = current_shared_table_identity;
+		candidate.bound_environment = target_environment;
+		candidate.global_state = global_state;
+		candidate.owner_thread = owner_thread;
+		if (!run_chunk(
+			*chunk, state, &candidate.addon.registry_key,
+			target_environment, true, manager, name_handle, true,
+			chunk->multi_target ? multi_target_key_text : nullptr))
+		{
+			bool released = true;
+			for (const auto& previous : staged)
+			{
+				released = lifecycle_operation(state, previous.addon, nullptr) && released;
+			}
+			if (!released)
+			{
+				conout << "RENOVICE TARGET ADDON FATAL: staged roots could not be released"
+					<< std::endl;
+				subsystem_enabled.store(false, std::memory_order_release);
+			}
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON ROLLBACK stage failed: "
+				<< chunk->name << " key=" << multi_target_key_text
+				<< " multi_target=" << (chunk->multi_target ? 1 : 0)
+				<< " previous target generation retained";
+			config::error(failure.str());
+			return false;
+		}
+		luau_TValue matches_damage_source{};
+		luau_TValue after_damage{};
+		luau_TValue transform_float_argument{};
+		const bool has_matches_damage_source = lifecycle_hook_value(
+			state, candidate.addon, "matchesDamageSource", matches_damage_source);
+		const bool has_after_damage = lifecycle_hook_value(
+			state, candidate.addon, "afterDamage", after_damage);
+		const bool has_transform_float_argument = lifecycle_hook_value(
+			state, candidate.addon, "transformFloatArgument", transform_float_argument);
+		std::string native_call_error;
+		if (!read_native_call_requests(
+				state, candidate.addon, candidate.native_call_requests,
+				native_call_error))
+		{
+			bool released = lifecycle_operation(
+				state, candidate.addon, nullptr);
+			for (const auto& previous : staged)
+			{
+				released = lifecycle_operation(
+					state, previous.addon, nullptr) && released;
+			}
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON ROLLBACK nativeCalls invalid addon="
+				<< candidate.addon.name << " reason=" << native_call_error
+				<< " roots_released=" << released;
+			config::error(failure.str());
+			if (!released) subsystem_enabled.store(false, std::memory_order_release);
+			return false;
+		}
+		std::string lua_call_error;
+		if (!read_lua_call_requests(
+				state, candidate.addon, candidate.lua_call_requests,
+				lua_call_error))
+		{
+			bool released = lifecycle_operation(
+				state, candidate.addon, nullptr);
+			for (const auto& previous : staged)
+			{
+				released = lifecycle_operation(
+					state, previous.addon, nullptr) && released;
+			}
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON ROLLBACK luaCalls invalid addon="
+				<< candidate.addon.name << " reason=" << lua_call_error
+				<< " roots_released=" << released;
+			config::error(failure.str());
+			if (!released) subsystem_enabled.store(false, std::memory_order_release);
+			return false;
+		}
+		if (!candidate.lua_call_requests.empty())
+		{
+			const auto identity = std::find_if(
+				target_module_identities.rbegin(), target_module_identities.rend(),
+				[&](const TargetModuleIdentity& item)
+				{
+					return item.target_key == target_key
+						&& item.global_state == global_state;
+				});
+			for (const auto& request : candidate.lua_call_requests)
+			{
+				const auto matches = identity == target_module_identities.rend() ? 0u
+					: static_cast<unsigned int>(std::count_if(
+						identity->prototypes.begin(), identity->prototypes.end(),
+						[&](const TargetProtoRecord& proto)
+						{ return proto.bytecode_id == request.prototype; }));
+				if (matches != 1)
+				{
+					bool released = lifecycle_operation(
+						state, candidate.addon, nullptr);
+					for (const auto& previous : staged)
+					{
+						released = lifecycle_operation(
+							state, previous.addon, nullptr) && released;
+					}
+					std::ostringstream failure;
+					failure << "RENOVICE TARGET ADDON ROLLBACK luaCalls prototype rejected addon="
+						<< candidate.addon.name << " prototype=" << request.prototype
+						<< " matches=" << matches << " roots_released=" << released;
+					config::error(failure.str());
+					if (!released) subsystem_enabled.store(false, std::memory_order_release);
+					return false;
+				}
+			}
+		}
+		candidate.requires_native_damage_adapters =
+			target_addon_requires_native_damage_adapters(
+				has_matches_damage_source, has_after_damage);
+		candidate.requires_native_callsite_adapters =
+			target_addon_requires_native_callsite_adapters(
+				has_transform_float_argument);
+		candidate.requires_lua_call_hooks = !candidate.lua_call_requests.empty();
+		std::string export_hook_error;
+		if (!read_export_hook_requests(
+				state, candidate.addon, candidate.export_hook_names,
+				export_hook_error))
+		{
+			bool released = lifecycle_operation(
+				state, candidate.addon, nullptr);
+			for (const auto& previous : staged)
+			{
+				released = lifecycle_operation(
+					state, previous.addon, nullptr) && released;
+			}
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON ROLLBACK exports invalid addon="
+				<< candidate.addon.name << " reason=" << export_hook_error
+				<< " roots_released=" << released;
+			config::error(failure.str());
+			if (!released) subsystem_enabled.store(false, std::memory_order_release);
+			return false;
+		}
+		staged.emplace_back(std::move(candidate));
+	}
+
+	const auto transaction = commit_addon_generation(
+		current,
+		staged,
+		[&](const TargetAddonRecord& addon)
+		{
+			return lifecycle_operation(state, addon.addon, "cleanup");
+		},
+		[&](const TargetAddonRecord& addon)
+		{
+			// ADDON_SETTINGS_V1: activate(context) for members with
+			// declarations; plain activate() for everything else.
+			return lifecycle_operation(
+				state, addon.addon, "activate", addon.settings.get());
+		},
+		[&](const TargetAddonRecord& addon)
+		{
+			return lifecycle_operation(state, addon.addon, nullptr);
+		});
+
+	active_target_addons.erase(std::remove_if(
+		active_target_addons.begin(), active_target_addons.end(),
+		[&](const TargetAddonRecord& addon)
+		{
+			return same_target_addon_context(
+				target_key, global_state, owner_thread,
+				addon.target_key, addon.global_state, addon.owner_thread);
+		}), active_target_addons.end());
+	active_target_addons.insert(
+		active_target_addons.end(), current.begin(), current.end());
+	publish_target_execution_snapshot_locked();
+
+	if (transaction != TransactionResult::Committed)
+	{
+		const char* label = "unknown";
+		switch (transaction)
+		{
+		case TransactionResult::CleanupRejected: label = "old cleanup rejected"; break;
+		case TransactionResult::ActivationRejected: label = "new activation rejected"; break;
+		case TransactionResult::ReleaseRejected: label = "old registry release rejected"; break;
+		case TransactionResult::RollbackFailed: label = "rollback reactivation failed"; break;
+		case TransactionResult::Committed: break;
+		}
+		std::ostringstream failure;
+		failure << "RENOVICE TARGET ADDON "
+			<< (transaction == TransactionResult::RollbackFailed
+				|| transaction == TransactionResult::ReleaseRejected ? "FATAL" : "ROLLBACK")
+			<< " key=" << std::hex << target_key << " reason=" << label;
+		config::info(failure.str());
+		if (transaction == TransactionResult::RollbackFailed
+			|| transaction == TransactionResult::ReleaseRejected)
+		{
+			subsystem_enabled.store(false, std::memory_order_release);
+		}
+		return false;
+	}
+
+	std::ostringstream success;
+	success << "RENOVICE TARGET ADDON PASS key=" << std::hex << target_key
+		<< std::dec << " addons=" << current.size()
+		<< " vm=" << global_state << " thread=" << owner_thread;
+	config::verbose(success.str());
+	const bool native_damage_adapters_requested =
+		native_damage_adapters_requested_locked();
+	const bool native_callsite_adapters_requested =
+		native_callsite_adapters_requested_locked();
+	const auto requested_native_calls = native_calls_with_diagnostics(
+		config::flags(), native_call_hook_names_requested_locked());
+	if (!current.empty() && wf_hash != nullptr)
+	{
+		if (run_script_hash == 0)
+		{
+			run_script_hash = wf_hash("RunScript");
+		}
+		ensure_run_script_observer();
+		if (native_damage_adapters_requested || native_callsite_adapters_requested
+			|| !requested_native_calls.empty())
+		{
+			if (native_damage_adapters_requested && set_damage_callback_hash == 0)
+			{
+				set_damage_callback_hash = wf_hash("SetDamageCallback");
+			}
+			if (native_damage_adapters_requested && set_source_object_hash == 0)
+			{
+				set_source_object_hash = wf_hash("SetSourceObject");
+			}
+			if (native_callsite_adapters_requested && push_float_arg_hash == 0)
+			{
+				push_float_arg_hash = wf_hash("PushFloatArg");
+			}
+			if (!ensure_native_hook_adapters(
+				native_damage_adapters_requested,
+				native_callsite_adapters_requested,
+				requested_native_calls))
+			{
+				config::log("RENOVICE TARGET ADDON FAIL reason=native-adapter-commit");
+				return false;
+			}
+		}
+	}
+	// Process-owned detours are never removed by a target generation change.
+	// Published generation handlers decide whether an installed detour is active.
+	if (!current.empty() && target_environment != nullptr)
+	{
+		std::vector<std::string> requested_exports;
+		for (const auto& addon : current)
+		{
+			for (const auto& exp : addon.export_hook_names)
+			{
+				requested_exports.push_back(exp);
+			}
+		}
+		if (!requested_exports.empty())
+		{
+			std::sort(requested_exports.begin(), requested_exports.end());
+			requested_exports.erase(
+				std::unique(requested_exports.begin(), requested_exports.end()),
+				requested_exports.end());
+			if (ensure_export_hook_runtime(state, manager, name_handle))
+			{
+				decorate_target_exports(
+					target_key, state, target_environment, requested_exports);
+			}
+		}
+	}
+	return true;
+}
+
+bool activate_target_addons(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle,
+	bool* deferred
+)
+{
+	if (deferred != nullptr) *deferred = false;
+	const bool current_thread_borrows_generation =
+		generation_dispatch_gate.current_thread_dispatching();
+	if (current_thread_borrows_generation)
+	{
+		std::lock_guard generation_lock(generation_mutex);
+		return activate_target_addons_locked(
+			target_key, state, manager, name_handle, true, deferred);
+	}
+
+	auto generation_mutation = generation_dispatch_gate.begin_mutation(
+		std::chrono::seconds(5));
+	if (!generation_mutation)
+	{
+		if (deferred != nullptr) *deferred = true;
+		config::log("RENOVICE TARGET ADDON DEFER reason=generation-borrow-timeout");
+		return false;
+	}
+	std::lock_guard generation_lock(generation_mutex);
+	return activate_target_addons_locked(
+		target_key, state, manager, name_handle, false, deferred);
+}
+
+void queue_target_addon_refreshes()
+{
+	std::lock_guard generation_lock(generation_mutex);
+	for (const auto& identity : target_module_identities)
+	{
+		const bool desired = std::any_of(
+			active_chunks.begin(), active_chunks.end(), [&](const Chunk& chunk)
+			{
+				return chunk.kind == ScriptKind::TargetManagedAddon
+					&& chunk.target_key == identity.target_key;
+			});
+		const bool active = std::any_of(
+			active_target_addons.begin(), active_target_addons.end(),
+			[&](const TargetAddonRecord& addon)
+			{
+				return same_target_addon_context(
+					identity.target_key, identity.global_state, identity.owner_thread,
+					addon.target_key, addon.global_state, addon.owner_thread);
+			});
+		if (!target_addon_refresh_required(desired, active)) continue;
+
+		PendingTargetAddonRefresh job{
+			identity.target_key,
+			identity.global_state,
+			identity.manager,
+			{identity.name_handle[0], identity.name_handle[1]},
+			identity.owner_thread,
+		};
+		auto existing = std::find_if(
+			pending_target_addon_refreshes.begin(),
+			pending_target_addon_refreshes.end(),
+			[&](const PendingTargetAddonRefresh& candidate)
+			{
+				return same_target_addon_context(
+					job.target_key, job.global_state, job.owner_thread,
+					candidate.target_key, candidate.global_state,
+					candidate.owner_thread);
+			});
+		if (existing == pending_target_addon_refreshes.end())
+		{
+			pending_target_addon_refreshes.push_back(job);
+		}
+		else
+		{
+			*existing = job;
+		}
+	}
+	target_addon_refresh_pending.store(
+		!pending_target_addon_refreshes.empty(), std::memory_order_release);
+}
+
+bool reconcile_target_diagnostic_bridge_for_current_vm(luau_State* state)
+{
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->global_state == nullptr)
+	{
+		return false;
+	}
+	const auto owner_thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	const auto flags = config::flags();
+	std::lock_guard generation_lock(generation_mutex);
+	const TargetModuleIdentity* first_identity = nullptr;
+	const TargetModuleIdentity* first_desired = nullptr;
+	const TargetModuleIdentity* selected = nullptr;
+	for (const auto& identity : target_module_identities)
+	{
+		if (identity.global_state != state->global_state
+			|| identity.owner_thread != owner_thread)
+		{
+			continue;
+		}
+		if (first_identity == nullptr) first_identity = &identity;
+		const bool desired = std::any_of(
+			active_chunks.begin(), active_chunks.end(), [&](const Chunk& chunk)
+			{
+				return chunk.kind == ScriptKind::TargetManagedAddon
+					&& chunk.target_key == identity.target_key;
+			});
+		if (!desired) continue;
+		if (first_desired == nullptr) first_desired = &identity;
+		const bool bridge_selected = diagnostic_bridge_may_format(flags.diagnostics_mode)
+			&& flags.diagnostics_method.empty()
+			&& flags.diagnostics_addon.empty()
+			&& diagnostic_trace_selected(
+				flags, identity.target_key, "target.trace.bridge", {});
+		if (bridge_selected)
+		{
+			selected = &identity;
+			break;
+		}
+	}
+	if (selected == nullptr)
+		selected = first_desired != nullptr ? first_desired : first_identity;
+	if (selected == nullptr) return true;
+	const bool target_addon_present = std::any_of(
+		active_chunks.begin(), active_chunks.end(), [&](const Chunk& chunk)
+		{
+			return chunk.kind == ScriptKind::TargetManagedAddon
+				&& chunk.target_key == selected->target_key;
+		});
+	std::uintptr_t shared_table_identity = 0;
+	return prepare_target_shared_table(
+		selected->target_key, state, selected->environment,
+		shared_table_identity, target_addon_present, true);
+}
+
+bool drain_pending_target_addons_for_vm(luau_State* state)
+{
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->global_state == nullptr)
+	{
+		return false;
+	}
+	if (inspect_lua_mutation_boundary(state)
+		!= LuaMutationBoundaryBlocker::Ready)
+	{
+		return false;
+	}
+	const auto owner_thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	bool complete = true;
+	for (;;)
+	{
+		PendingTargetAddonRefresh pending;
+		bool found = false;
+		{
+			std::lock_guard generation_lock(generation_mutex);
+			const auto job = std::find_if(
+				pending_target_addon_refreshes.begin(),
+				pending_target_addon_refreshes.end(),
+				[&](const PendingTargetAddonRefresh& candidate)
+				{
+					return target_addon_refresh_ready(
+						candidate.global_state, candidate.owner_thread,
+						state->global_state, owner_thread);
+				});
+			if (job != pending_target_addon_refreshes.end())
+			{
+				pending = *job;
+				found = true;
+			}
+			else
+			{
+				target_addon_refresh_pending.store(
+					!pending_target_addon_refreshes.empty(),
+					std::memory_order_release);
+			}
+		}
+		if (!found) return complete;
+
+		bool deferred = false;
+		const bool activated = activate_target_addons(
+			pending.target_key, state, pending.manager, pending.name_handle,
+			&deferred);
+		if (deferred)
+		{
+			target_addon_refresh_pending.store(true, std::memory_order_release);
+			return false;
+		}
+
+		{
+			std::lock_guard generation_lock(generation_mutex);
+			pending_target_addon_refreshes.erase(std::remove_if(
+				pending_target_addon_refreshes.begin(),
+				pending_target_addon_refreshes.end(),
+				[&](const PendingTargetAddonRefresh& candidate)
+				{
+					return same_target_addon_context(
+						pending.target_key, pending.global_state, pending.owner_thread,
+						candidate.target_key, candidate.global_state,
+						candidate.owner_thread);
+				}), pending_target_addon_refreshes.end());
+			target_addon_refresh_pending.store(
+				!pending_target_addon_refreshes.empty(),
+				std::memory_order_release);
+		}
+		if (!activated)
+		{
+			complete = false;
+			std::ostringstream failure;
+			failure << "RENOVICE TARGET ADDON PENDING ABORT key="
+				<< std::hex << pending.target_key << std::dec
+				<< " reason=activation-rejected retry=natural-load-or-F9";
+			config::log(failure.str());
+		}
+	}
+}
+
+std::size_t queue_stale_target_addons_for_current_shared_table(
+	luau_State* state,
+	std::uintptr_t current_shared_table_identity
+)
+{
+	if (state == nullptr || state->global_state == nullptr
+		|| current_shared_table_identity == 0)
+	{
+		return 0;
+	}
+	const auto owner_thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	std::lock_guard generation_lock(generation_mutex);
+	std::size_t queued = 0;
+	for (const auto& identity : target_module_identities)
+	{
+		if (identity.global_state != state->global_state
+			|| identity.owner_thread != owner_thread)
+		{
+			continue;
+		}
+		const auto desired_count = static_cast<std::size_t>(std::count_if(
+			active_chunks.begin(), active_chunks.end(), [&](const Chunk& chunk)
+			{
+				return chunk.kind == ScriptKind::TargetManagedAddon
+					&& chunk.target_key == identity.target_key;
+			}));
+		std::size_t active_count = 0;
+		bool current_shared_table = true;
+		for (const auto& addon : active_target_addons)
+		{
+			if (!same_target_addon_context(
+				identity.target_key, identity.global_state, identity.owner_thread,
+				addon.target_key, addon.global_state, addon.owner_thread))
+			{
+				continue;
+			}
+			++active_count;
+			current_shared_table = current_shared_table
+				&& addon.shared_table_identity == current_shared_table_identity;
+		}
+		if (!target_addon_generation_rebind_required(
+			desired_count, active_count, current_shared_table))
+		{
+			continue;
+		}
+
+		PendingTargetAddonRefresh job{
+			identity.target_key,
+			identity.global_state,
+			identity.manager,
+			{identity.name_handle[0], identity.name_handle[1]},
+			identity.owner_thread,
+		};
+		auto existing = std::find_if(
+			pending_target_addon_refreshes.begin(),
+			pending_target_addon_refreshes.end(),
+			[&](const PendingTargetAddonRefresh& candidate)
+			{
+				return same_target_addon_context(
+					job.target_key, job.global_state, job.owner_thread,
+					candidate.target_key, candidate.global_state,
+					candidate.owner_thread);
+			});
+		if (existing == pending_target_addon_refreshes.end())
+		{
+			pending_target_addon_refreshes.push_back(job);
+			++queued;
+		}
+		else
+		{
+			*existing = job;
+		}
+	}
+	target_addon_refresh_pending.store(
+		!pending_target_addon_refreshes.empty(), std::memory_order_release);
+	return queued;
+}
+
+bool maintain_current_vm_generation(luau_State* state)
+{
+	if (!scripts_ui_enabled.load(std::memory_order_acquire)
+		&& !observe_target_addons.load(std::memory_order_acquire))
+	{
+		return true;
+	}
+	std::uintptr_t shared_table_identity = 0;
+	bool scripts_bridge_present = false;
+	if (!inspect_current_shared_table(
+		state, shared_table_identity, scripts_bridge_present))
+	{
+		config::log("RENOVICE VM generation maintenance FAIL reason=_T-unavailable");
+		return false;
+	}
+
+	bool bridge_ready = !scripts_ui_enabled.load(std::memory_order_acquire)
+		|| scripts_bridge_present;
+	if (!bridge_ready)
+	{
+		const auto now_ms = static_cast<std::uint64_t>(GetTickCount64());
+		const bool retry_due = failed_scripts_bridge_shared_table
+			!= shared_table_identity
+			|| safe_runtime_tick_due(
+				now_ms, failed_scripts_bridge_attempt_ms,
+				scripts_bridge_retry_interval_ms);
+		if (retry_due)
+		{
+			Chunk bridge;
+			bool bridge_found = false;
+			{
+				std::lock_guard generation_lock(generation_mutex);
+				const auto found = std::find_if(
+					active_chunks.begin(), active_chunks.end(), [](const Chunk& chunk)
+					{
+						return is_internal_scripts_ui_bridge(chunk.name);
+					});
+				if (found != active_chunks.end())
+				{
+					bridge = *found;
+					bridge_found = true;
+				}
+			}
+			failed_scripts_bridge_shared_table = shared_table_identity;
+			failed_scripts_bridge_attempt_ms = now_ms;
+			if (bridge_found && run_chunk(bridge, state))
+			{
+				std::uintptr_t verified_identity = 0;
+				bool verified_bridge = false;
+				bridge_ready = inspect_current_shared_table(
+					state, verified_identity, verified_bridge)
+					&& verified_identity == shared_table_identity
+					&& verified_bridge;
+			}
+			if (bridge_ready)
+			{
+				failed_scripts_bridge_shared_table = 0;
+				failed_scripts_bridge_attempt_ms = 0;
+				std::ostringstream success;
+				success << "RENOVICE Scripts UI bridge REBOUND shared_table="
+					<< reinterpret_cast<void*>(shared_table_identity)
+					<< " vm=" << state->global_state;
+				config::info(success.str());
+			}
+			else
+			{
+				std::ostringstream failure;
+				failure << "RENOVICE Scripts UI bridge rebind FAIL shared_table="
+					<< reinterpret_cast<void*>(shared_table_identity)
+					<< " bridge_chunk=" << (bridge_found ? "present" : "missing");
+				config::log(failure.str());
+			}
+		}
+	}
+
+	const auto queued = observe_target_addons.load(std::memory_order_acquire)
+		? queue_stale_target_addons_for_current_shared_table(
+			state, shared_table_identity)
+		: 0;
+	const bool target_ready = drain_pending_target_addons_for_vm(state);
+	if (queued != 0)
+	{
+		std::ostringstream repaired;
+		repaired << "RENOVICE target addon _T generation CHANGE queued="
+			<< queued << " shared_table="
+			<< reinterpret_cast<void*>(shared_table_identity)
+			<< " result=" << (target_ready ? "PASS" : "RETRY");
+		config::info(repaired.str());
+	}
+	return bridge_ready && target_ready;
+}
+
+// BEGIN OPTIONAL_INTERNAL_BRIDGES
+// Optional internal bridges (SCRIPT SETTINGS V1, Phase 0 probe) own registry
+// roots exactly like managed addons, but they are reconciled only AFTER the
+// managed-addon transaction has committed and never take part in it. A load,
+// activation or hook failure releases that bridge's own root and removes only
+// its menu row; SCRIPTS, Inject, target addons and Replacement are unaffected.
+// Unchanged bytes in the same VM keep their existing root (no F9 churn).
+struct OptionalBridgeRecord
+{
+	AddonRecord addon;
+	std::uint64_t content_key = 0;
+	InternalChunk kind = InternalChunk::None;
+};
+std::vector<OptionalBridgeRecord> active_optional_bridges; // generation_mutex
+std::uint64_t next_optional_bridge_identity = 1;
+
+void reconcile_optional_bridges_locked(
+	luau_State* state,
+	const std::vector<Chunk>& candidates
+)
+{
+	std::vector<OptionalBridgeRecord> next;
+	std::vector<bool> satisfied(candidates.size(), false);
+	for (auto& active : active_optional_bridges)
+	{
+		bool keep = false;
+		for (std::size_t i = 0; i != candidates.size(); ++i)
+		{
+			if (satisfied[i] || candidates[i].name != active.addon.name) continue;
+			const auto content_key = replacements::body_key(std::string_view(
+				reinterpret_cast<const char*>(candidates[i].bytes.data()),
+				candidates[i].bytes.size()));
+			if (content_key == active.content_key
+				&& active.addon.global_state == state->global_state)
+			{
+				satisfied[i] = true;
+				keep = true;
+			}
+			break;
+		}
+		if (keep)
+		{
+			next.push_back(std::move(active));
+			continue;
+		}
+		bool released = true;
+		if (active.addon.global_state == state->global_state)
+		{
+			(void)lifecycle_operation(state, active.addon, "cleanup");
+			released = lifecycle_operation(state, active.addon, nullptr);
+		}
+		config::log("RENOVICE internal bridge RETIRED file=" + active.addon.name
+			+ " released=" + (released ? "1" : "0") + " scope=capability-local");
+	}
+	for (std::size_t i = 0; i != candidates.size(); ++i)
+	{
+		if (satisfied[i]) continue;
+		const auto& chunk = candidates[i];
+		OptionalBridgeRecord record;
+		record.kind = classify_internal_chunk(chunk.name);
+		record.content_key = replacements::body_key(std::string_view(
+			reinterpret_cast<const char*>(chunk.bytes.data()), chunk.bytes.size()));
+		record.addon.name = chunk.name;
+		record.addon.registry_key = "__RENOVICE_OPTIONAL_BRIDGE_"
+			+ std::to_string(next_optional_bridge_identity++);
+		record.addon.generation = active_generation;
+		record.addon.global_state = state->global_state;
+		record.addon.owner_thread = GetCurrentThreadId();
+		const char* hook = optional_internal_bridge_hook(record.kind);
+		const char* failure = nullptr;
+		if (hook == nullptr) failure = "not-an-optional-bridge";
+		else if (!run_chunk(chunk, state, &record.addon.registry_key)) failure = "load-failed";
+		else if (!lifecycle_operation(state, record.addon, "activate"))
+		{
+			failure = "activate-failed";
+			(void)lifecycle_operation(state, record.addon, nullptr);
+		}
+		else
+		{
+			luau_TValue hook_value{};
+			if (!lifecycle_hook_value(state, record.addon, hook, hook_value))
+			{
+				failure = "required-hook-missing";
+				(void)lifecycle_operation(state, record.addon, "cleanup");
+				(void)lifecycle_operation(state, record.addon, nullptr);
+			}
+		}
+		if (failure != nullptr)
+		{
+			const std::string message = "RENOVICE internal bridge FAIL file=" + chunk.name
+				+ " reason=" + failure + " scope=capability-local generation=continues";
+			config::error(message);
+			continue;
+		}
+		config::log("RENOVICE internal bridge PASS file=" + chunk.name
+			+ " hook=" + hook + " scope=capability-local");
+		next.push_back(std::move(record));
+	}
+	active_optional_bridges = std::move(next);
+	const auto present = [&](InternalChunk kind)
+	{
+		return std::any_of(active_optional_bridges.begin(), active_optional_bridges.end(),
+			[&](const OptionalBridgeRecord& record) { return record.kind == kind; });
+	};
+	script_settings_bridge_ready.store(
+		present(InternalChunk::ScriptSettingsBridgeV1), std::memory_order_release);
+	settings_probe_bridge_ready.store(
+		present(InternalChunk::SettingsProbeP0), std::memory_order_release);
+}
+
+bool optional_bridge_hook_value(
+	luau_State* state,
+	InternalChunk kind,
+	const char* hook,
+	luau_TValue& output
+)
+{
+	AddonRecord bridge;
+	bool found = false;
+	{
+		std::lock_guard lock(generation_mutex);
+		for (const auto& record : active_optional_bridges)
+		{
+			if (record.kind != kind) continue;
+			bridge = record.addon;
+			found = true;
+			break;
+		}
+	}
+	return found && hook != nullptr && state != nullptr
+		&& bridge.global_state == state->global_state
+		&& lifecycle_hook_value(state, bridge, hook, output);
+}
+// END OPTIONAL_INTERNAL_BRIDGES
+
+// BEGIN OBJECT_REFLECTION_LUA_API
+// OBJECT_REFLECTION_V1 (2026-10-31): _T.RENOVICE.object in the DE VM (never
+// Pluto). Same publication class as _T.RENOVICE_TRACE: a collision-checked
+// shared-table field whose table is rooted under a reserved registry key, so a
+// script that keeps `local R = _T.RENOVICE` keeps a live table. The C closures
+// have no upvalues and retain nothing; every call re-validates the provider,
+// the owner thread and the engine object. Native work happens in one C++
+// scope that ends before anything is pushed; the push phase has no live
+// destructors, so a DE Lua error (longjmp) while pushing skips none.
+constexpr const char* object_api_shared_field = "RENOVICE";
+
+enum class ObjectApiOperation : std::uint8_t { fields, get, apply, set, dump };
+enum class ObjectApiResultKind : std::uint8_t { failure, text, scalar, names, fields };
+
+struct ObjectApiResult
+{
+	ObjectApiResultKind kind = ObjectApiResultKind::failure;
+	std::string reason;
+	std::string text;
+	object_reflection::LuaScalar scalar;
+	std::vector<std::string> names;
+	std::vector<object_reflection::FieldInfo> fields;
+};
+// Owner-thread only (checked before use); reused between calls.
+ObjectApiResult object_api_result;
+
+bool object_api_string_argument(const luau_TValue& value, std::size_t limit, std::string& out)
+{
+	out.clear();
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| value.value.as_uintptr > (std::numeric_limits<std::uintptr_t>::max)() - 0x18
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x19))
+	{
+		return false;
+	}
+	// TString: length at +0x14, characters at +0x18 (NUL-terminated). When the
+	// recorded length is not consistent with the terminator, fall back to the
+	// bounded NUL scan the error-text readers use (an embedded NUL then ends
+	// the text, which RENOVICE.object never needs).
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	const char* const text = reinterpret_cast<const char*>(value.value.as_uintptr + 0x18);
+	if (length <= limit && !diagnostics::bad_read_ptr(text, std::size_t{length} + 1)
+		&& text[length] == '\0')
+	{
+		out.assign(text, length);
+		return true;
+	}
+	std::size_t scanned = 0;
+	while (scanned <= limit)
+	{
+		const std::size_t page_left = 4096 - ((reinterpret_cast<std::uintptr_t>(text) + scanned) & 4095);
+		if (diagnostics::bad_read_ptr(text + scanned, 1)) return false;
+		const std::size_t chunk = (std::min)(page_left, limit + 1 - scanned);
+		const void* terminator = std::memchr(text + scanned, '\0', chunk);
+		if (terminator != nullptr)
+		{
+			out.assign(text, static_cast<const char*>(terminator) - text);
+			return true;
+		}
+		scanned += chunk;
+	}
+	out.clear();
+	return false;
+}
+
+void object_api_fail(const char* reason, std::string_view detail = {})
+{
+	object_api_result.kind = ObjectApiResultKind::failure;
+	object_api_result.reason = reason;
+	if (!detail.empty())
+	{
+		object_api_result.reason.push_back(' ');
+		object_api_result.reason.append(detail);
+	}
+}
+
+void object_api_compute(luau_State* state, ObjectApiOperation operation)
+{
+	object_api_result.text.clear();
+	object_api_result.names.clear();
+	object_api_result.fields.clear();
+	object_api_result.scalar = {};
+	if (!object_reflection::available())
+	{
+		object_api_fail("capability-unavailable", object_reflection::unavailable_reason());
+		return;
+	}
+	if (state == nullptr || state->intop == nullptr || state->outtop == nullptr
+		|| state->outtop < state->intop)
+	{
+		object_api_fail("vm-state-invalid");
+		return;
+	}
+	const auto owner = captured_owner_thread.load(std::memory_order_acquire);
+	if (owner == 0 || GetCurrentThreadId() != owner)
+	{
+		object_api_fail("wrong-thread");
+		return;
+	}
+	const int arguments = luau_gettop(state);
+	Object* const object = arguments >= 1 ? readable_engine_object(state->intop[0]) : nullptr;
+	if (object == nullptr)
+	{
+		object_api_fail("argument-1-not-engine-object");
+		return;
+	}
+	object_reflection::Outcome outcome;
+	switch (operation)
+	{
+	case ObjectApiOperation::fields:
+		outcome = object_reflection::fields(object, object_api_result.fields);
+		object_api_result.kind = ObjectApiResultKind::fields;
+		break;
+	case ObjectApiOperation::dump:
+		outcome = object_reflection::dump(object, object_api_result.text);
+		object_api_result.kind = ObjectApiResultKind::text;
+		break;
+	case ObjectApiOperation::get:
+	{
+		std::string key;
+		if (arguments < 2 || !object_api_string_argument(state->intop[1], 128, key))
+		{
+			object_api_fail("argument-2-not-field-name");
+			return;
+		}
+		outcome = object_reflection::get(object, key, object_api_result.scalar);
+		object_api_result.kind = ObjectApiResultKind::scalar;
+		break;
+	}
+	case ObjectApiOperation::apply:
+	{
+		std::string text;
+		if (arguments < 2 || !object_api_string_argument(state->intop[1],
+			object_reflection::apply_text_limit + 1, text))
+		{
+			object_api_fail("argument-2-not-text");
+			return;
+		}
+		outcome = object_reflection::apply(object, text, object_api_result.names);
+		object_api_result.kind = ObjectApiResultKind::names;
+		break;
+	}
+	case ObjectApiOperation::set:
+	{
+		std::string key;
+		if (arguments < 3 || !object_api_string_argument(state->intop[1], 128, key))
+		{
+			object_api_fail("argument-2-not-field-name");
+			return;
+		}
+		object_reflection::LuaScalar value;
+		const auto& argument = state->intop[2];
+		if (argument.type == LUAU_NUMBER)
+		{
+			value.kind = object_reflection::LuaScalar::Kind::number;
+			value.number = argument.value.as_float;
+		}
+		else if (argument.type == LUAU_BOOL)
+		{
+			value.kind = object_reflection::LuaScalar::Kind::boolean;
+			value.boolean = argument.value.as_bool != 0;
+		}
+		else if (object_api_string_argument(argument, 256, value.text))
+		{
+			value.kind = object_reflection::LuaScalar::Kind::string;
+		}
+		else
+		{
+			object_api_fail("argument-3-not-number-boolean-or-string");
+			return;
+		}
+		outcome = object_reflection::set(object, key, value, object_api_result.names);
+		object_api_result.kind = ObjectApiResultKind::names;
+		break;
+	}
+	}
+	if (outcome.reason != nullptr) object_api_fail(outcome.reason, outcome.detail);
+}
+
+// Destructor-free: reads only the owner-thread result object.
+int object_api_push(luau_State* state) noexcept
+{
+	if (state == nullptr || state->outtop == nullptr || check_stack == nullptr
+		|| luau_pushstring == nullptr || luau_createtable == nullptr
+		|| luau_settable == nullptr || setfield == nullptr || check_stack(state, 8) == 0)
+	{
+		return 0;
+	}
+	const auto& result = object_api_result;
+	switch (result.kind)
+	{
+	case ObjectApiResultKind::failure:
+	{
+		luau_TValue nil{};
+		nil.type = LUAU_NIL;
+		if (!append_game_vm_stack_value(state, nil)) return 0;
+		luau_pushstring(state, result.reason.c_str());
+		return 2;
+	}
+	case ObjectApiResultKind::text:
+		luau_pushstring(state, result.text.c_str());
+		return 1;
+	case ObjectApiResultKind::scalar:
+		if (result.scalar.kind == object_reflection::LuaScalar::Kind::number)
+		{
+			return luau_push_number(state, static_cast<float>(result.scalar.number)) ? 1 : 0;
+		}
+		if (result.scalar.kind == object_reflection::LuaScalar::Kind::boolean)
+		{
+			luau_TValue boolean{};
+			boolean.value.as_bool = result.scalar.boolean ? 1 : 0;
+			boolean.type = LUAU_BOOL;
+			return append_game_vm_stack_value(state, boolean) ? 1 : 0;
+		}
+		luau_pushstring(state, result.scalar.text.c_str());
+		return 1;
+	case ObjectApiResultKind::names:
+		luau_createtable(state, static_cast<int>(result.names.size()), 0);
+		for (std::size_t i = 0; i != result.names.size(); ++i)
+		{
+			if (!luau_push_number(state, static_cast<float>(i + 1))) return 1;
+			luau_pushstring(state, result.names[i].c_str());
+			luau_settable(state, -3);
+		}
+		return 1;
+	case ObjectApiResultKind::fields:
+		luau_createtable(state, static_cast<int>(result.fields.size()), 0);
+		for (std::size_t i = 0; i != result.fields.size(); ++i)
+		{
+			const auto& field = result.fields[i];
+			if (!luau_push_number(state, static_cast<float>(i + 1))) return 1;
+			luau_createtable(state, 0, 3);
+			if (!raw_table_set_string(state, -1, "name", field.name.c_str())
+				|| !raw_table_set_string(state, -1, "type", object_reflection::field_type_label(field.type))
+				|| !raw_table_set_bool(state, -1, "writable", field.writable))
+			{
+				return 0;
+			}
+			luau_settable(state, -3);
+		}
+		return 1;
+	}
+	return 0;
+}
+
+int object_api_dispatch(luau_State* state, ObjectApiOperation operation) noexcept
+{
+	try
+	{
+		object_api_compute(state, operation);
+	}
+	catch (...)
+	{
+		try { object_api_fail("native-exception"); }
+		catch (...) { return 0; }
+	}
+	return object_api_push(state);
+}
+
+int object_api_fields(luau_State* state) { return object_api_dispatch(state, ObjectApiOperation::fields); }
+int object_api_get(luau_State* state) { return object_api_dispatch(state, ObjectApiOperation::get); }
+int object_api_apply(luau_State* state) { return object_api_dispatch(state, ObjectApiOperation::apply); }
+int object_api_set(luau_State* state) { return object_api_dispatch(state, ObjectApiOperation::set); }
+int object_api_dump(luau_State* state) { return object_api_dispatch(state, ObjectApiOperation::dump); }
+
+enum class ObjectApiPublishFailure : std::uint8_t
+{
+	none, prerequisite, stack_capacity, shared_table_missing, shared_field_collision, readback_mismatch,
+};
+
+struct ObjectApiPublishContext
+{
+	bool completed = false;
+	bool kept = false;
+	bool created = false;
+	ObjectApiPublishFailure failure = ObjectApiPublishFailure::none;
+};
+static_assert(std::is_trivially_copyable_v<ObjectApiPublishContext>);
+
+const char* object_api_publish_failure_label(ObjectApiPublishFailure failure) noexcept
+{
+	switch (failure)
+	{
+	case ObjectApiPublishFailure::none: return "none";
+	case ObjectApiPublishFailure::prerequisite: return "prerequisite";
+	case ObjectApiPublishFailure::stack_capacity: return "stack-capacity";
+	case ObjectApiPublishFailure::shared_table_missing: return "shared-table-missing";
+	case ObjectApiPublishFailure::shared_field_collision: return "shared-field-collision";
+	case ObjectApiPublishFailure::readback_mismatch: return "readback-mismatch";
+	}
+	return "unknown";
+}
+
+// BEGIN OBJECT_API_PUBLISH_PROTECTED_LEAF
+void object_api_publish_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ObjectApiPublishContext*>(raw_context);
+	if (context == nullptr) return;
+	if (state == nullptr || state->outtop == nullptr || check_stack == nullptr
+		|| getfield == nullptr || setfield == nullptr || luau_pushcclosurek == nullptr
+		|| luau_createtable == nullptr)
+	{
+		context->failure = ObjectApiPublishFailure::prerequisite;
+		context->completed = true;
+		return;
+	}
+	if (check_stack(state, 16) == 0)
+	{
+		context->failure = ObjectApiPublishFailure::stack_capacity;
+		context->completed = true;
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	// base[0] = _T, base[1] = _T.RENOVICE, base[2] = registry root.
+	if (!raw_push_vm_global_noexcept(state, "_T")
+		|| !is_table(luau_restorestack(state, base_offset)->type))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		context->failure = ObjectApiPublishFailure::shared_table_missing;
+		context->completed = true;
+		return;
+	}
+	getfield(state, -1, object_api_shared_field);
+	getfield(state, -10000, object_api_registry_key);
+	auto* base = luau_restorestack(state, base_offset);
+	const auto existing = base[1];
+	const auto rooted = base[2];
+	if (existing.type != LUAU_NIL)
+	{
+		if (!is_table(rooted.type) || !same_lua_value(existing, rooted))
+			context->failure = ObjectApiPublishFailure::shared_field_collision;
+		else
+			context->kept = true;
+		state->outtop = base;
+		context->completed = true;
+		return;
+	}
+	if (!is_table(rooted.type))
+	{
+		state->outtop = base + 2;
+		luau_createtable(state, 0, 2);                 // base[2] = API table
+		luau_createtable(state, 0, 5);                 // base[3] = object table
+		luau_pushcclosurek(state, &object_api_fields, "RENOVICE.object.fields", 0, nullptr);
+		setfield(state, -2, "fields");
+		luau_pushcclosurek(state, &object_api_get, "RENOVICE.object.get", 0, nullptr);
+		setfield(state, -2, "get");
+		luau_pushcclosurek(state, &object_api_apply, "RENOVICE.object.apply", 0, nullptr);
+		setfield(state, -2, "apply");
+		luau_pushcclosurek(state, &object_api_set, "RENOVICE.object.set", 0, nullptr);
+		setfield(state, -2, "set");
+		luau_pushcclosurek(state, &object_api_dump, "RENOVICE.object.dump", 0, nullptr);
+		setfield(state, -2, "dump");
+		setfield(state, -2, "object");                 // API.object = object table
+		if (!raw_table_set_number(state, -1, "version", 1.0f))
+		{
+			state->outtop = luau_restorestack(state, base_offset);
+			context->failure = ObjectApiPublishFailure::prerequisite;
+			context->completed = true;
+			return;
+		}
+		base = luau_restorestack(state, base_offset);
+		if (!append_game_vm_stack_value(state, base[2]))
+		{
+			state->outtop = base;
+			context->failure = ObjectApiPublishFailure::stack_capacity;
+			context->completed = true;
+			return;
+		}
+		setfield(state, -10000, object_api_registry_key);
+		context->created = true;
+	}
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 3;
+	if (!append_game_vm_stack_value(state, base[2]))
+	{
+		state->outtop = base;
+		context->failure = ObjectApiPublishFailure::stack_capacity;
+		context->completed = true;
+		return;
+	}
+	setfield(state, -4, object_api_shared_field);  // _T.RENOVICE = API table
+	getfield(state, -3, object_api_shared_field);
+	base = luau_restorestack(state, base_offset);
+	const bool exact = state->outtop == base + 4 && same_lua_value(base[3], base[2]);
+	state->outtop = base;
+	if (!exact) context->failure = ObjectApiPublishFailure::readback_mismatch;
+	context->completed = true;
+}
+// END OBJECT_API_PUBLISH_PROTECTED_LEAF
+
+// Called at each committed generation in the committing VM. Capability-local:
+// a failure is reported and changes nothing else in the generation.
+void publish_object_api(luau_State* state)
+{
+	ObjectApiPublishContext context;
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &object_api_publish_leaf, &context);
+	const bool passed = protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && context.completed
+		&& context.failure == ObjectApiPublishFailure::none;
+	if (passed)
+	{
+		std::ostringstream line;
+		line << "RENOVICE OBJECT_API PUBLISH PASS field=_T." << object_api_shared_field
+			<< " root=" << object_api_registry_key
+			<< " action=" << (context.kept ? "kept" : context.created ? "created" : "republished")
+			<< " vm=" << state->global_state
+			<< " provider=" << (object_reflection::available() ? "available" : "unavailable");
+		if (!object_reflection::available()) line << " reason=\"" << object_reflection::unavailable_reason() << '"';
+		config::verbose(line.str());
+		return;
+	}
+	config::error(std::string("RENOVICE OBJECT_API PUBLISH FAIL reason=")
+		+ object_api_publish_failure_label(context.failure)
+		+ " status=" + std::to_string(protected_result.status)
+		+ " admitted=" + (protected_result.admitted ? "1" : "0")
+		+ " scope=capability-local generation=continues");
+}
+// END OBJECT_REFLECTION_LUA_API
+
+// BEGIN MODULE_CLOSURE_API_V1
+// Universal module-level closure capture & lookup API (`_T.RENOVICE.module`).
+// Captures module-level child closures of loaded target modules directly into
+// the VM-owned Lua registry table `RENOVICE.module-closures.v1`, so C++ retains
+// zero raw `Closure*` pointers across GC or F9 generations.
+struct ModuleClosurePublishContext
+{
+	char key_hex[17]{};
+	std::int32_t proto_ids[module_api::max_captured_closures_per_root]{};
+	luau_TValue closures[module_api::max_captured_closures_per_root]{};
+	std::size_t count = 0;
+	bool completed = false;
+	module_api::PublishFailure failure = module_api::PublishFailure::none;
+};
+static_assert(std::is_trivially_copyable_v<ModuleClosurePublishContext>);
+
+// Destructor-free protected leaf: stores `{ [proto_id] = closure }` into
+// `registry["RENOVICE.module-closures.v1"][key_hex]` inside the DE VM.
+void module_closures_publish_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ModuleClosurePublishContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| check_stack == nullptr || luau_createtable == nullptr
+		|| luau_settable == nullptr || getfield == nullptr || setfield == nullptr
+		|| context->count == 0 || context->count > module_api::max_captured_closures_per_root
+		|| check_stack(state, 10) == 0)
+	{
+		if (context != nullptr)
+		{
+			context->failure = module_api::PublishFailure::prerequisite;
+			context->completed = true;
+		}
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, module_api::registry_closures_key);
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base[0].type))
+	{
+		state->outtop = base;
+		luau_createtable(state, 0, 16);
+		base = luau_restorestack(state, base_offset);
+		if (!append_game_vm_stack_value(state, base[0]))
+		{
+			state->outtop = base;
+			context->failure = module_api::PublishFailure::stack_capacity;
+			context->completed = true;
+			return;
+		}
+		setfield(state, -10000, module_api::registry_closures_key);
+	}
+	// base[0] = registry root table; create base[1] = per-module { [proto_id] = closure }.
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 1;
+	luau_createtable(state, 0, static_cast<int>(context->count));
+	for (std::size_t i = 0; i != context->count; ++i)
+	{
+		if (!luau_push_number(state, static_cast<float>(context->proto_ids[i]))
+			|| !append_game_vm_stack_value(state, context->closures[i]))
+		{
+			state->outtop = luau_restorestack(state, base_offset);
+			context->failure = module_api::PublishFailure::stack_capacity;
+			context->completed = true;
+			return;
+		}
+		luau_settable(state, -3);
+	}
+	setfield(state, -2, context->key_hex);
+	state->outtop = luau_restorestack(state, base_offset);
+	context->completed = true;
+}
+
+void capture_target_root_closures(luau_State* state, const TargetRootEntry& entry) noexcept
+{
+	if ((!entry.valid && !entry.instance_watch) || entry.target_key == 0
+		|| entry.closure == nullptr || entry.root_proto == nullptr
+		|| state == nullptr || entry.register_base_offset < 0 || entry.register_count == 0
+		|| diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| state->stack == nullptr || state->stack_last == nullptr)
+	{
+		return;
+	}
+	auto* const base = luau_restorestack(state, entry.register_base_offset);
+	if (base < state->stack || base + entry.register_count > state->stack_last
+		|| diagnostics::bad_read_ptr(base, entry.register_count * sizeof(luau_TValue)))
+	{
+		return;
+	}
+
+	ModuleClosurePublishContext ctx{};
+	module_api::format_content_key(entry.target_key, ctx.key_hex);
+
+	{
+		auto execution = acquire_target_execution_snapshot();
+		if (!execution) return;
+		const TargetExecutionIdentity* matched = nullptr;
+		for (const auto& id : execution.snapshot->identities)
+		{
+			if (id.target_key == entry.target_key
+				&& id.global_state == entry.global_state
+				&& id.root_proto == entry.root_proto
+				&& !id.prototypes.empty())
+			{
+				matched = &id;
+				break;
+			}
+		}
+		if (matched == nullptr) return;
+
+		std::vector<module_api::ProtoAddressBinding> bindings;
+		bindings.reserve(matched->prototypes.size());
+		for (const auto& rec : matched->prototypes)
+		{
+			bindings.push_back({rec.address, rec.bytecode_id});
+		}
+
+		for (std::uint32_t i = 0; i != entry.register_count; ++i)
+		{
+			luau_Closure* child = nullptr;
+			if (!readable_lua_closure(base[i], child) || child == entry.closure
+				|| diagnostics::bad_read_ptr(child, offsetof(luau_Closure, l.uprefs))
+				|| child->isC || child->l.p == nullptr)
+			{
+				continue;
+			}
+			const auto proto_id = module_api::resolve_child_proto_id(
+				reinterpret_cast<std::uintptr_t>(child->l.p),
+				reinterpret_cast<std::uintptr_t>(entry.root_proto),
+				bindings.data(), bindings.size());
+			if (proto_id < 0) continue;
+			const std::size_t slot = ctx.count;
+			if (module_api::record_unique_capture_id(
+				proto_id, ctx.proto_ids, ctx.count, module_api::max_captured_closures_per_root))
+			{
+				ctx.closures[slot] = base[i];
+			}
+		}
+	}
+
+	if (ctx.count == 0) return;
+
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &module_closures_publish_leaf, &ctx);
+	if (protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && ctx.completed
+		&& ctx.failure == module_api::PublishFailure::none)
+	{
+		std::ostringstream line;
+		line << "RENOVICE MODULE_API CAPTURE PASS key=" << ctx.key_hex
+			<< " closures=" << ctx.count
+			<< " vm=" << state->global_state;
+		config::verbose(line.str());
+	}
+}
+
+// ============================================================================
+// EXPORT_HOOK_API_V1: Yield-safe, stackable, F9-reloadable single-function
+// `around` / `replace` hooks on target module exports (`hooks.exports`).
+// ============================================================================
+
+bool module_api_read_key_arg(const luau_TValue& value, char (&out)[17]) noexcept;
+
+bool export_hook_read_name_arg(
+	const luau_TValue& value,
+	char (&out)[export_hook::max_export_name_length + 1]) noexcept
+{
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18))
+	{
+		return false;
+	}
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	if (length == 0 || length > export_hook::max_export_name_length
+		|| diagnostics::bad_read_ptr(
+			reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + length))
+	{
+		return false;
+	}
+	const char* const text = reinterpret_cast<const char*>(value.value.as_uintptr + 0x18);
+	if (!export_hook::is_valid_export_name(text, length))
+	{
+		return false;
+	}
+	std::memcpy(out, text, length);
+	out[length] = '\0';
+	return true;
+}
+
+int export_hook_get_wrappers_cfunc(luau_State* state)
+{
+	auto generation_dispatch = generation_dispatch_gate.try_dispatch();
+	if (!generation_dispatch || state == nullptr || state->intop == nullptr
+		|| state->outtop == nullptr || state->global_state == nullptr
+		|| getfield == nullptr || luau_createtable == nullptr
+		|| luau_settable == nullptr || check_stack == nullptr)
+	{
+		return 0;
+	}
+	if (luau_gettop(state) < 2)
+	{
+		return 0;
+	}
+	char key_hex[17]{};
+	char export_name[export_hook::max_export_name_length + 1]{};
+	std::uint64_t target_key = 0;
+	if (!module_api_read_key_arg(state->intop[0], key_hex)
+		|| !module_api::parse_content_key(key_hex, 16, target_key)
+		|| !export_hook_read_name_arg(state->intop[1], export_name))
+	{
+		return 0;
+	}
+
+	const auto& providers = hook_addons_snapshot(target_key, state->global_state);
+	if (providers.empty())
+	{
+		return 0;
+	}
+
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 8);
+	const auto base_offset = luau_savestack(state, state->outtop);
+
+	luau_TValue collected[export_hook::max_export_wrappers_per_call]{};
+	std::size_t count = 0;
+
+	for (const auto& addon : providers)
+	{
+		if (count >= export_hook::max_export_wrappers_per_call) break;
+		auto* base = luau_restorestack(state, base_offset);
+		state->outtop = base;
+		getfield(state, -10000, addon.registry_key.c_str());
+		base = luau_restorestack(state, base_offset);
+		if (!is_table(base->type)) continue;
+		getfield(state, -1, "hooks");
+		base = luau_restorestack(state, base_offset);
+		if (!is_table((base + 1)->type)) continue;
+		getfield(state, -1, "exports");
+		base = luau_restorestack(state, base_offset);
+		if (!is_table((base + 2)->type)) continue;
+		getfield(state, -1, export_name);
+		base = luau_restorestack(state, base_offset);
+		if (is_function((base + 3)->type))
+		{
+			collected[count++] = *(base + 3);
+		}
+	}
+
+	state->outtop = luau_restorestack(state, base_offset);
+	if (count == 0)
+	{
+		return 0;
+	}
+
+	luau_createtable(state, static_cast<int>(count), 0);
+	for (std::size_t i = 0; i != count; ++i)
+	{
+		luau_TValue idx{};
+		idx.type = LUAU_NUMBER;
+		idx.value.as_float = static_cast<float>(i + 1);
+		push_stack_value(state, idx);
+		push_stack_value(state, collected[i]);
+		luau_settable(state, -3);
+	}
+	return 1;
+}
+
+bool ensure_export_hook_runtime(
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle
+)
+{
+	if (state == nullptr || state->outtop == nullptr || getfield == nullptr
+		|| check_stack == nullptr)
+	{
+		return false;
+	}
+	const std::string reg_key(export_hook::runtime_registry_key);
+	const auto base_offset = luau_savestack(state, state->outtop);
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 2);
+	getfield(state, -10000, reg_key.c_str());
+	const bool ready = is_table(state->outtop[-1].type);
+	state->outtop = luau_restorestack(state, base_offset);
+	if (ready) return true;
+
+	Chunk runtime;
+	runtime.name = "embedded-export-hook-runtime-v1";
+	if (game_version >= GV(45, 0, 0))
+	{
+		runtime.bytes.assign(
+			std::begin(export_hook_runtime_bytecode_u45),
+			std::end(export_hook_runtime_bytecode_u45));
+	}
+	else if (game_version >= GV(44, 0, 0))
+	{
+		runtime.bytes.assign(
+			std::begin(export_hook_runtime_bytecode_u44),
+			std::end(export_hook_runtime_bytecode_u44));
+	}
+	else
+	{
+		runtime.bytes.assign(
+			std::begin(export_hook_runtime_bytecode),
+			std::end(export_hook_runtime_bytecode));
+	}
+	const bool passed = run_chunk(
+		runtime, state, &reg_key,
+		nullptr, true, manager, name_handle, true);
+	if (passed)
+	{
+		config::verbose("RENOVICE EXPORT_HOOK runtime READY");
+	}
+	else
+	{
+		config::error("RENOVICE EXPORT_HOOK runtime FAIL");
+	}
+	return passed;
+}
+
+void decorate_target_exports(
+	std::uint64_t target_key,
+	luau_State* state,
+	void* environment,
+	const std::vector<std::string>& export_names
+)
+{
+	if (target_key == 0 || state == nullptr || state->outtop == nullptr
+		|| environment == nullptr || export_names.empty()
+		|| getfield == nullptr || luau_pushstring == nullptr
+		|| luau_pushcclosurek == nullptr || check_stack == nullptr)
+	{
+		return;
+	}
+
+	char key_hex[17]{};
+	module_api::format_content_key(target_key, key_hex);
+
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 10);
+	const auto base_offset = luau_savestack(state, state->outtop);
+
+	getfield(state, -10000, export_hook::runtime_registry_key);
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base->type))
+	{
+		state->outtop = base;
+		return;
+	}
+	getfield(state, -1, "wrap");
+	base = luau_restorestack(state, base_offset);
+	if (!is_function((base + 1)->type))
+	{
+		state->outtop = base;
+		return;
+	}
+	const luau_TValue wrap_fn = *(base + 1);
+	state->outtop = base;
+
+	if (!push_environment_table(state, environment, base))
+	{
+		state->outtop = base;
+		return;
+	}
+	const luau_TValue env_val = *base;
+	state->outtop = base;
+
+	luau_pushcclosurek(
+		state, &export_hook_get_wrappers_cfunc,
+		"RENOVICE.export-hook.getWrappers", 0, nullptr);
+	const luau_TValue getter_val = *base;
+	state->outtop = base;
+
+	luau_pushstring(state, key_hex);
+	const luau_TValue key_val = *base;
+	state->outtop = base;
+
+	for (const auto& exp : export_names)
+	{
+		if (!export_hook::is_valid_export_name(exp.c_str(), exp.size())) continue;
+		base = luau_restorestack(state, base_offset);
+		state->outtop = base;
+		luau_pushstring(state, exp.c_str());
+		const luau_TValue exp_val = *base;
+		state->outtop = base;
+
+		const luau_TValue args[4] = { env_val, getter_val, key_val, exp_val };
+		const bool ok = call_value(state, wrap_fn, args, 4, "export_hook.wrap");
+		if (ok)
+		{
+			std::ostringstream line;
+			line << "RENOVICE EXPORT_HOOK WRAP PASS key=" << key_hex
+				<< " export=" << exp << " vm=" << state->global_state;
+			config::verbose(line.str());
+		}
+	}
+	state->outtop = luau_restorestack(state, base_offset);
+}
+
+void decorate_target_exports_for_settled_root(
+	luau_State* state,
+	const TargetRootEntry& entry
+) noexcept
+{
+	if ((!entry.valid && !entry.instance_watch) || entry.target_key == 0
+		|| entry.environment == nullptr || state == nullptr
+		|| state->global_state == nullptr)
+	{
+		return;
+	}
+	try
+	{
+		std::vector<std::string> requested_exports;
+		{
+			std::lock_guard generation_lock(generation_mutex);
+			for (const auto& addon : active_target_addons)
+			{
+				if (addon.target_key == entry.target_key
+					&& addon.global_state == state->global_state)
+				{
+					for (const auto& exp : addon.export_hook_names)
+					{
+						requested_exports.push_back(exp);
+					}
+				}
+			}
+		}
+		if (requested_exports.empty()) return;
+		std::sort(requested_exports.begin(), requested_exports.end());
+		requested_exports.erase(
+			std::unique(requested_exports.begin(), requested_exports.end()),
+			requested_exports.end());
+		decorate_target_exports(
+			entry.target_key, state, entry.environment, requested_exports);
+	}
+	catch (...)
+	{
+	}
+}
+
+bool module_api_read_key_arg(const luau_TValue& value, char (&out)[17]) noexcept
+{
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| value.value.as_uintptr > (std::numeric_limits<std::uintptr_t>::max)() - 0x18
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + 17))
+	{
+		return false;
+	}
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	const char* const text = reinterpret_cast<const char*>(value.value.as_uintptr + 0x18);
+	std::uint64_t parsed = 0;
+	if (length != 16 || text[16] != '\0' || !module_api::parse_content_key(text, 16, parsed))
+	{
+		return false;
+	}
+	std::memcpy(out, text, 17);
+	return true;
+}
+
+int module_api_return_error(luau_State* state, const char* reason) noexcept
+{
+	if (state == nullptr || luau_pushstring == nullptr || check_stack == nullptr
+		|| check_stack(state, 2) == 0)
+	{
+		return 0;
+	}
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	if (!append_game_vm_stack_value(state, nil)) return 0;
+	luau_pushstring(state, reason);
+	return 2;
+}
+
+// _T.RENOVICE.module.getFunction(contentKey: string, protoId: number) -> (function | nil, string?)
+int module_api_get_function(luau_State* state) noexcept
+{
+	if (state == nullptr || state->intop == nullptr || state->outtop == nullptr
+		|| state->outtop < state->intop || check_stack == nullptr || getfield == nullptr
+		|| luau_gettable == nullptr || luau_pushstring == nullptr || check_stack(state, 6) == 0)
+	{
+		return 0;
+	}
+	if (captured_owner_thread.load(std::memory_order_acquire) != GetCurrentThreadId())
+	{
+		return module_api_return_error(state, "wrong-thread");
+	}
+	const auto argc = static_cast<std::size_t>(state->outtop - state->intop);
+	char key_hex[17]{};
+	if (argc < 1 || !module_api_read_key_arg(state->intop[0], key_hex))
+	{
+		return module_api_return_error(state, "invalid-key");
+	}
+	std::int32_t proto_id = 0;
+	if (argc < 2 || state->intop[1].type != LUAU_NUMBER
+		|| !module_api::parse_proto_id(state->intop[1].value.as_float, proto_id))
+	{
+		return module_api_return_error(state, "invalid-proto");
+	}
+	getfield(state, -10000, module_api::registry_closures_key);
+	if (!is_table(state->outtop[-1].type))
+	{
+		--state->outtop;
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	getfield(state, -1, key_hex);
+	if (!is_table(state->outtop[-1].type))
+	{
+		state->outtop -= 2;
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	if (!luau_push_number(state, static_cast<float>(proto_id)))
+	{
+		state->outtop -= 2;
+		return module_api_return_error(state, "stack-capacity");
+	}
+	luau_gettable(state, -2);
+	const luau_TValue found = state->outtop[-1];
+	state->outtop -= 3;
+	if (!is_function(found.type))
+	{
+		return module_api_return_error(state, "proto-not-captured");
+	}
+	return append_game_vm_stack_value(state, found) ? 1 : 0;
+}
+
+// _T.RENOVICE.module.listFunctions(contentKey: string) -> ({number} | nil, string?)
+int module_api_list_functions(luau_State* state) noexcept
+{
+	if (state == nullptr || state->intop == nullptr || state->outtop == nullptr
+		|| state->outtop < state->intop || check_stack == nullptr || getfield == nullptr
+		|| luau_createtable == nullptr || luau_settable == nullptr || luau_next == nullptr
+		|| luau_pushstring == nullptr || check_stack(state, 8) == 0)
+	{
+		return 0;
+	}
+	if (captured_owner_thread.load(std::memory_order_acquire) != GetCurrentThreadId())
+	{
+		return module_api_return_error(state, "wrong-thread");
+	}
+	const auto argc = static_cast<std::size_t>(state->outtop - state->intop);
+	char key_hex[17]{};
+	if (argc < 1 || !module_api_read_key_arg(state->intop[0], key_hex))
+	{
+		return module_api_return_error(state, "invalid-key");
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, module_api::registry_closures_key);
+	if (!is_table(state->outtop[-1].type))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	getfield(state, -1, key_hex);
+	if (!is_table(state->outtop[-1].type))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		return module_api_return_error(state, "module-not-loaded");
+	}
+	// base[0] = root, base[1] = module_table, base[2] = result_array
+	luau_createtable(state, 16, 0);
+	luau_TValue nil{};
+	nil.type = LUAU_NIL;
+	if (!append_game_vm_stack_value(state, nil))
+	{
+		state->outtop = luau_restorestack(state, base_offset);
+		return module_api_return_error(state, "stack-capacity");
+	}
+	std::size_t out_index = 1;
+	while (luau_next(state, -3) != 0)
+	{
+		const luau_TValue k = state->outtop[-2];
+		--state->outtop; // pop value, keep key for next iteration
+		if (k.type == LUAU_NUMBER)
+		{
+			if (!luau_push_number(state, static_cast<float>(out_index++))
+				|| !append_game_vm_stack_value(state, k))
+			{
+				state->outtop = luau_restorestack(state, base_offset);
+				return module_api_return_error(state, "stack-capacity");
+			}
+			luau_settable(state, -4);
+		}
+	}
+	auto* const base = luau_restorestack(state, base_offset);
+	const luau_TValue result_table = base[2];
+	state->outtop = base;
+	return append_game_vm_stack_value(state, result_table) ? 1 : 0;
+}
+
+// _T.RENOVICE.module.listModules() -> {string}
+int module_api_list_modules(luau_State* state) noexcept
+{
+	if (state == nullptr || state->outtop == nullptr || check_stack == nullptr
+		|| getfield == nullptr || luau_createtable == nullptr || luau_settable == nullptr
+		|| luau_next == nullptr || luau_pushstring == nullptr || check_stack(state, 8) == 0)
+	{
+		return 0;
+	}
+	if (captured_owner_thread.load(std::memory_order_acquire) != GetCurrentThreadId())
+	{
+		return module_api_return_error(state, "wrong-thread");
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, module_api::registry_closures_key);
+	luau_createtable(state, 8, 0);
+	auto* base = luau_restorestack(state, base_offset);
+	if (is_table(base[0].type))
+	{
+		luau_TValue nil{};
+		nil.type = LUAU_NIL;
+		if (append_game_vm_stack_value(state, nil))
+		{
+			std::size_t out_index = 1;
+			while (luau_next(state, -3) != 0)
+			{
+				const luau_TValue k = state->outtop[-2];
+				--state->outtop;
+				if (k.type == LUAU_STRING || k.type == deployed_string_tag)
+				{
+					if (!luau_push_number(state, static_cast<float>(out_index++))
+						|| !append_game_vm_stack_value(state, k))
+					{
+						break;
+					}
+					luau_settable(state, -4);
+				}
+			}
+		}
+	}
+	base = luau_restorestack(state, base_offset);
+	const luau_TValue result_table = base[1];
+	state->outtop = base;
+	return append_game_vm_stack_value(state, result_table) ? 1 : 0;
+}
+
+struct ModuleApiPublishContext
+{
+	bool completed = false;
+	bool kept = false;
+	module_api::PublishFailure failure = module_api::PublishFailure::none;
+};
+static_assert(std::is_trivially_copyable_v<ModuleApiPublishContext>);
+
+// _T.RENOVICE.labels.{set, clear, clearAll} — live localized string overrides
+// backed by OpenWF's owf_label_replacements (Preserves Label Replacements.pluto).
+bool labels_api_read_string_arg(
+	const luau_TValue& value,
+	std::size_t max_len,
+	std::string& out) noexcept
+{
+	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
+		|| value.value.as_uintptr == 0
+		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18))
+	{
+		return false;
+	}
+	std::uint32_t length = 0;
+	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
+	if (length > max_len
+		|| diagnostics::bad_read_ptr(
+			reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + length))
+	{
+		return false;
+	}
+	try
+	{
+		out.assign(reinterpret_cast<const char*>(value.value.as_uintptr + 0x18), length);
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+int labels_api_set(luau_State* state)
+{
+	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 2)
+	{
+		return 0;
+	}
+	std::string tag;
+	std::string text;
+	const bool ok = labels_api_read_string_arg(state->intop[0], 256, tag)
+		&& !tag.empty()
+		&& labels_api_read_string_arg(state->intop[1], 4096, text)
+		&& set_renovice_label_override(tag, text);
+	luau_TValue res{};
+	res.type = LUAU_BOOL;
+	res.value.as_bool = ok ? 1u : 0u;
+	push_stack_value(state, res);
+	return 1;
+}
+
+int labels_api_clear(luau_State* state)
+{
+	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 1)
+	{
+		return 0;
+	}
+	std::string tag;
+	const bool ok = labels_api_read_string_arg(state->intop[0], 256, tag)
+		&& !tag.empty()
+		&& clear_renovice_label_override(tag);
+	luau_TValue res{};
+	res.type = LUAU_BOOL;
+	res.value.as_bool = ok ? 1u : 0u;
+	push_stack_value(state, res);
+	return 1;
+}
+
+int labels_api_clear_all(luau_State* state)
+{
+	if (state == nullptr) return 0;
+	clear_all_renovice_label_overrides();
+	luau_TValue res{};
+	res.type = LUAU_BOOL;
+	res.value.as_bool = 1u;
+	push_stack_value(state, res);
+	return 1;
+}
+
+// Destructor-free: attaches `.module` and `.labels` onto the rooted `_T.RENOVICE` table.
+void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ModuleApiPublishContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| check_stack == nullptr || luau_createtable == nullptr
+		|| luau_pushcclosurek == nullptr || getfield == nullptr || setfield == nullptr
+		|| check_stack(state, 8) == 0)
+	{
+		if (context != nullptr)
+		{
+			context->failure = module_api::PublishFailure::prerequisite;
+			context->completed = true;
+		}
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, object_api_registry_key);
+	auto* base = luau_restorestack(state, base_offset);
+	if (!is_table(base[0].type))
+	{
+		state->outtop = base;
+		context->failure = module_api::PublishFailure::api_table_missing;
+		context->completed = true;
+		return;
+	}
+	getfield(state, -1, module_api::shared_module_field);
+	base = luau_restorestack(state, base_offset);
+	if (is_table(base[1].type))
+	{
+		context->kept = true;
+		state->outtop = base;
+		context->completed = true;
+		return;
+	}
+	state->outtop = base + 1;
+	luau_createtable(state, 0, 3);
+	luau_pushcclosurek(state, &module_api_get_function, "RENOVICE.module.getFunction", 0, nullptr);
+	setfield(state, -2, "getFunction");
+	luau_pushcclosurek(state, &module_api_list_functions, "RENOVICE.module.listFunctions", 0, nullptr);
+	setfield(state, -2, "listFunctions");
+	luau_pushcclosurek(state, &module_api_list_modules, "RENOVICE.module.listModules", 0, nullptr);
+	setfield(state, -2, "listModules");
+	setfield(state, -2, module_api::shared_module_field);
+	// Also attach `_T.RENOVICE.labels = { set, clear, clearAll }`
+	luau_createtable(state, 0, 3);
+	luau_pushcclosurek(state, &labels_api_set, "RENOVICE.labels.set", 0, nullptr);
+	setfield(state, -2, "set");
+	luau_pushcclosurek(state, &labels_api_clear, "RENOVICE.labels.clear", 0, nullptr);
+	setfield(state, -2, "clear");
+	luau_pushcclosurek(state, &labels_api_clear_all, "RENOVICE.labels.clearAll", 0, nullptr);
+	setfield(state, -2, "clearAll");
+	setfield(state, -2, "labels");
+	getfield(state, -1, module_api::shared_module_field);
+	base = luau_restorestack(state, base_offset);
+	const bool exact = state->outtop == base + 2 && is_table(base[1].type);
+	state->outtop = base;
+	if (!exact) context->failure = module_api::PublishFailure::readback_mismatch;
+	context->completed = true;
+}
+
+void publish_module_api(luau_State* state)
+{
+	ModuleApiPublishContext context;
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		state, &module_api_publish_leaf, &context);
+	const bool passed = protected_result.admitted && protected_result.restored
+		&& protected_result.status == 0 && context.completed
+		&& context.failure == module_api::PublishFailure::none;
+	if (passed)
+	{
+		std::ostringstream line;
+		line << "RENOVICE MODULE_API PUBLISH PASS field=_T.RENOVICE." << module_api::shared_module_field
+			<< " root=" << module_api::registry_closures_key
+			<< " action=" << (context.kept ? "kept" : "created")
+			<< " vm=" << state->global_state;
+		config::verbose(line.str());
+		return;
+	}
+	config::error(std::string("RENOVICE MODULE_API PUBLISH FAIL reason=")
+		+ module_api::publish_failure_label(context.failure)
+		+ " status=" + std::to_string(protected_result.status)
+		+ " admitted=" + (protected_result.admitted ? "1" : "0")
+		+ " scope=capability-local generation=continues");
+}
+// END MODULE_CLOSURE_API_V1
+
+bool apply_generation(
+	const std::vector<Chunk>& candidate,
+	const std::vector<std::uint64_t>& candidate_target_keys,
+	luau_State* boundary_state,
+	const char* trigger,
+	const std::vector<Chunk>& optional_bridges
+)
+{
+	auto generation_mutation = generation_dispatch_gate.begin_mutation(
+		std::chrono::seconds(5));
+	if (!generation_mutation)
+	{
+		conout << "RENOVICE ADDON ROLLBACK: active generation callbacks did not drain"
+			<< std::endl;
+		config::log("RENOVICE ADDON ROLLBACK reason=generation-borrow-timeout");
+		return false;
+	}
+	std::lock_guard generation_lock(generation_mutex);
+	const auto generation = next_generation++;
+	auto* state = boundary_state;
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State)))
+	{
+		if (config::logging_enabled()) conout << "RENOVICE ADDON ROLLBACK: current DE execution boundary unavailable" << std::endl;
+		return false;
+	}
+	const auto lua_blocker = inspect_lua_mutation_boundary(state);
+	if (lua_blocker != LuaMutationBoundaryBlocker::Ready)
+	{
+		conout << "RENOVICE ADDON ROLLBACK: Lua mutation boundary "
+			<< lua_mutation_boundary_label(lua_blocker) << std::endl;
+		return false;
+	}
+	// OBJECT_REFLECTION_V1: publish _T.RENOVICE before any member of this
+	// generation runs, so Inject scripts and addons see it at load and activate.
+	// Capability-local: its failure never rolls the generation back.
+	publish_object_api(state);
+	publish_module_api(state);
+	const bool managed_generation_reused =
+		unchanged_managed_generation_can_reuse_roots(
+			active_chunks, candidate, active_addons);
+	if (!managed_generation_reused)
+	{
+		std::vector<AddonRecord> staged;
+		std::size_t addon_index = 0;
+		for (const auto& chunk : candidate)
+		{
+			if (chunk.kind != ScriptKind::ManagedAddon) continue;
+			AddonRecord addon;
+			addon.name = chunk.name;
+			addon.registry_key = "__RENOVICE_ADDON_" + std::to_string(generation)
+				+ "_" + std::to_string(addon_index++);
+			addon.generation = generation;
+			addon.global_state = state->global_state;
+			addon.owner_thread = GetCurrentThreadId();
+			if (!run_chunk(chunk, boundary_state, &addon.registry_key))
+			{
+				bool released = true;
+				for (const auto& previous : staged)
+				{
+					released = lifecycle_operation(state, previous, nullptr) && released;
+				}
+				if (!released)
+				{
+					if (config::logging_enabled()) conout << "RENOVICE ADDON FATAL: staged lifecycle roots could not be released" << std::endl;
+					subsystem_enabled.store(false, std::memory_order_release);
+				}
+				conout << "RENOVICE ADDON ROLLBACK stage failed: " << chunk.name
+					<< " previous generation remains active" << std::endl;
+				return false;
+			}
+			staged.emplace_back(std::move(addon));
+		}
+
+		const auto transaction = commit_addon_generation(
+			active_addons,
+			staged,
+			[&](const AddonRecord& addon) { return lifecycle_operation(state, addon, "cleanup"); },
+			[&](const AddonRecord& addon) { return lifecycle_operation(state, addon, "activate"); },
+			[&](const AddonRecord& addon) { return lifecycle_operation(state, addon, nullptr); });
+		if (transaction != TransactionResult::Committed)
+		{
+			const char* label = "unknown";
+			switch (transaction)
+			{
+			case TransactionResult::CleanupRejected: label = "old cleanup rejected"; break;
+			case TransactionResult::ActivationRejected: label = "new activation rejected"; break;
+			case TransactionResult::ReleaseRejected: label = "old registry release rejected"; break;
+			case TransactionResult::RollbackFailed: label = "rollback reactivation failed"; break;
+			case TransactionResult::Committed: break;
+			}
+			conout << "RENOVICE ADDON "
+				<< (transaction == TransactionResult::RollbackFailed
+					|| transaction == TransactionResult::ReleaseRejected ? "FATAL" : "ROLLBACK")
+				<< ": " << label << std::endl;
+			config::log(std::string("RENOVICE ADDON ROLLBACK: ") + label);
+			if (transaction == TransactionResult::ReleaseRejected)
+			{
+				active_chunks = candidate;
+			}
+			if (transaction == TransactionResult::RollbackFailed
+				|| transaction == TransactionResult::ReleaseRejected)
+			{
+				subsystem_enabled.store(false, std::memory_order_release);
+			}
+			return false;
+		}
+	}
+
+	active_generation = generation;
+	active_chunks = candidate;
+	configured_target_keys = candidate_target_keys;
+	// Root-instance watch set follows the committed enabled target addons.
+	publish_target_execution_snapshot_locked();
+	scripts_ui_enabled.store(std::any_of(
+		active_chunks.begin(), active_chunks.end(), [](const Chunk& chunk)
+		{
+			return is_internal_scripts_ui_bridge(chunk.name);
+		}), std::memory_order_release);
+	// Optional bridges follow the committed managed generation and can never
+	// roll it back (capability-local).
+	reconcile_optional_bridges_locked(state, optional_bridges);
+	queue_target_addon_refreshes();
+	const bool target_refresh_complete = drain_pending_target_addons_for_vm(state);
+	std::size_t ordinary_failures = 0;
+	std::size_t ordinary_count = 0;
+	std::size_t target_addon_count = 0;
+	for (const auto& chunk : active_chunks)
+	{
+		if (chunk.kind == ScriptKind::TargetManagedAddon)
+		{
+			++target_addon_count;
+		}
+		else if (chunk.kind == ScriptKind::Ordinary)
+		{
+			++ordinary_count;
+			if (!run_chunk(chunk, boundary_state)) ++ordinary_failures;
+		}
+	}
+	if (target_addon_count != 0)
+	{
+		// Once enabled, keep observing natural loads so removing the final target
+		// addon can still clean a previously activated VM-local generation.
+		observe_target_addons.store(true, std::memory_order_release);
+	}
+	if (config::logging_enabled()) conout << "RENOVICE RELOAD PASS trigger=" << trigger
+		<< " generation=" << generation
+		<< " addons=" << active_addons.size()
+		<< " managed_generation="
+		<< (managed_generation_reused ? "reused" : "replaced")
+		<< " target_addons=" << target_addon_count
+		<< " observed_target_keys=" << configured_target_keys.size()
+		<< " one_shots=" << ordinary_count
+		<< " one_shot_failures=" << ordinary_failures
+		<< " target_pending=" << pending_target_addon_refreshes.size()
+		<< " applies=generic-immediate/target-per-vm-transactional"
+		<< (target_refresh_complete ? "" : "/current-vm-retry-pending")
+		<< std::endl;
+	std::ostringstream success;
+	success << "RENOVICE RELOAD PASS trigger=" << trigger
+		<< " generation=" << generation
+		<< " addons=" << active_addons.size()
+		<< " managed_generation="
+		<< (managed_generation_reused ? "reused" : "replaced")
+		<< " target_addons=" << target_addon_count
+		<< " observed_target_keys=" << configured_target_keys.size()
+		<< " one_shots=" << ordinary_count
+		<< " one_shot_failures=" << ordinary_failures
+		<< " target_pending=" << pending_target_addon_refreshes.size();
+	config::verbose_log(success.str());
+	if (ordinary_failures != 0)
+	{
+		conout << "RENOVICE warning: managed addon commit succeeded, but one-shot failures cannot be transactionally undone" << std::endl;
+	}
+	return true;
+}
+
+bool install_loader_hook()
+{
+	const soup::Module game(nullptr);
+	const auto& range = game.range;
+	auto loader = resolve_unique<Loader>(range, signature_module_loader, "module loader");
+	key_builder = resolve_unique<KeyBuilder>(range, signature_name_key_builder, "name-key builder");
+	getfield = resolve_unique<FieldFunction>(
+		range, game_version >= GV(45, 0, 0) ? signature_getfield_u45 : signature_getfield, "getfield");
+	setfield = resolve_unique<FieldFunction>(range, signature_setfield, "setfield");
+	if (!initialise_game_vm_stack_bridge()) return false;
+	game_allocate = resolve_unique<GameAllocate>(range, signature_game_allocator, "game allocator");
+	protected_call = resolve_unique<ProtectedCall>(
+		range, game_version >= GV(45, 0, 0) ? signature_protected_call_u45 : signature_protected_call, "protected call");
+	auto vm_execute = resolve_unique<VmExecute>(
+		range, game_version >= GV(45, 0, 0) ? signature_vm_execute_u45 : signature_vm_execute, "Luau VM execute");
+	auto interrupt_increment = resolve_unique<DeLuauInterruptIncrement>(range,
+		game_version >= GV(45, 0, 0) ? signature_interrupt_increment_u45 : signature_interrupt_increment_u43,
+		"U43/U45 thread interrupt increment");
+	auto interrupt_guard = resolve_unique<void*>(range,
+		signature_interrupt_guard_u43, "U43 DE Luau interrupt callback");
+	if (loader == nullptr || key_builder == nullptr || getfield == nullptr
+		|| setfield == nullptr || check_stack == nullptr || game_allocate == nullptr
+		|| protected_call == nullptr || vm_execute == nullptr || gc_barrierback == nullptr
+		|| interrupt_increment == nullptr || interrupt_guard == nullptr)
+	{
+		return false;
+	}
+	injected_interrupt_contract_ready = true;
+	memory_evidence_layout_ready =
+		resolve_unique<void*>(range, signature_memory_gc_counter_u43, "U43 read-only GC counter fields") != nullptr
+		&& resolve_unique<void*>(range, signature_memory_gc_roots_u43, "U43 read-only GC root fields") != nullptr
+		&& resolve_unique<void*>(range, signature_memory_gc_thread_link_u43, "U43 read-only GC thread link") != nullptr;
+	memory_evidence_layout_ready = memory_evidence_layout_ready
+		&& resolve_unique<void*>(range, signature_memory_gc_table_link_u43, "U43 read-only GC table link") != nullptr
+		&& resolve_unique<void*>(range, signature_memory_gc_total_u43, "U43 read-only GC total bytes") != nullptr;
+	config::log(std::string("RENOVICE VM_MEMORY build=V96 event=layout-")
+		+ (memory_evidence_layout_ready ? "ready" : "rejected")
+		+ " interval_ms=5000 lua-api-calls=0 collector-control=0 physical-session-log=1");
+	config::log("RENOVICE VM_STACK build=V93 event=contract-ready barrier=native checked-reservation=yes callback-offsets=yes");
+	config::log("RENOVICE VM_FRAME build=V110 event=contract-ready capacity-restore=all-api-owners lua-call-host-frame=native-protected lua-call-boundary=de-interrupt-counter-leaf-before-only provider-fast-gate=atomic live-prototype=environment-code-count-body native-damage-target=exact-prototype-fallback native-limit=8000-unchanged");
+
+	loader_hook.target = reinterpret_cast<void*>(loader);
+	loader_hook.detour = reinterpret_cast<void*>(&loader_detour);
+	vm_execute_hook.target = reinterpret_cast<void*>(vm_execute);
+	vm_execute_hook.detour = reinterpret_cast<void*>(&vm_execute_detour);
+	de_luau_interrupt_hook.target = reinterpret_cast<void*>(interrupt_increment);
+	de_luau_interrupt_hook.detour = reinterpret_cast<void*>(
+		&de_luau_interrupt_increment_detour);
+	try
+	{
+		loader_hook.create();
+		vm_execute_hook.create();
+	}
+	catch (const std::exception& exception)
+	{
+		if (vm_execute_hook.isCreated()) vm_execute_hook.destroy();
+		if (loader_hook.isCreated()) loader_hook.destroy();
+		conout << "RENOVICE Inject loader hook failed closed: " << exception.what() << std::endl;
+		return false;
+	}
+	if (!loader_hook.isCreated() || !vm_execute_hook.isCreated())
+	{
+		if (vm_execute_hook.isCreated()) vm_execute_hook.destroy();
+		if (loader_hook.isCreated()) loader_hook.destroy();
+		conout << "RENOVICE Inject loader hook failed closed: trampoline creation failed"
+			<< std::endl;
+		return false;
+	}
+	// protected_call remains a directly resolved call target for RENOVICE-owned
+	// addon execution. It is deliberately not detoured process-wide.
+	vm_execute_hook.enable();
+	loader_hook.enable();
+
+	// The ordinary Inject/Replacement loader is already active. A failure in the
+	// optional nested-call observer may reject only providers that request
+	// hooks.luaCalls; it must never roll back unrelated scripts or the UI bridge.
+	lua_before_observer_ready.store(false, std::memory_order_release);
+	try
+	{
+		de_luau_interrupt_hook.create();
+		if (!de_luau_interrupt_hook.isCreated())
+			throw std::runtime_error("interrupt-counter trampoline creation failed");
+		de_luau_interrupt_hook.enable();
+		lua_before_observer_ready.store(true, std::memory_order_release);
+		config::log("RENOVICE luaCalls before observer build=V110 boundary=DE-interrupt-counter-leaf-0x1AB150 owner-callback=0x197EC80 stock-first=1 stock-result-preserved=1 provider-fast-gate=atomic unrelated-stack-write=0 live-prototype=environment-code-count-body after=fail-closed");
+		config::log("RENOVICE luaCalls before native-entry boundary contract=R13 hook=vm-execute-entry frame=fresh parent-lua-call=interrupt-observer arguments=fixed-parameters dispatch=shared");
+	}
+	catch (const std::exception& exception)
+	{
+		if (de_luau_interrupt_hook.isCreated())
+			de_luau_interrupt_hook.destroy();
+		conout << "RENOVICE luaCalls before observer unavailable; ordinary Inject and Replacement remain enabled: "
+			<< exception.what() << std::endl;
+		config::log(std::string("RENOVICE luaCalls before observer unavailable build=V110; base-loader-retained=1 reason=")
+			+ exception.what());
+	}
+	return true;
+}
+}
+
+bool initialise_game_vm_stack_bridge() noexcept
+{
+	try
+	{
+		if (check_stack != nullptr && gc_barrierback != nullptr
+			&& game_pushvalue != nullptr) return true;
+		const soup::Module game(nullptr);
+		const auto& range = game.range;
+		auto* const resolved_check_stack = resolve_unique<CheckStack>(
+			range, signature_checkstack, "checkstack");
+		auto* const resolved_barrier = resolve_unique<GcBarrierBack>(
+			range, signature_gc_barrierback_u43,
+			"U43 stack GC write barrier");
+		auto* const resolved_pushvalue = resolve_unique<GamePushValue>(
+			range,
+			game_version >= GV(45, 0, 0) ? signature_lua_pushvalue_u45 : signature_lua_pushvalue_u43,
+			"U43/U45 native lua_pushvalue");
+		if (resolved_check_stack == nullptr || resolved_barrier == nullptr
+			|| resolved_pushvalue == nullptr)
+		{
+			config::log(
+				"RENOVICE VM_BRIDGE build=V100 event=resolution-rejected; game stack writes disabled");
+			return false;
+		}
+		check_stack = resolved_check_stack;
+		gc_barrierback = resolved_barrier;
+		game_pushvalue = resolved_pushvalue;
+		config::log(
+			"RENOVICE VM_BRIDGE build=V100 event=contract-ready checked-reservation=1 native-pushvalue=1 fallback-thread-barrier=1");
+		return true;
+	}
+	catch (...)
+	{
+		config::log(
+			"RENOVICE VM_BRIDGE build=V100 event=resolution-fault; game stack writes disabled");
+		return false;
+	}
+}
+
+bool reserve_game_vm_stack(luau_State* state, int slots) noexcept
+{
+	if (state == nullptr || slots < 0 || check_stack == nullptr) return false;
+	return check_stack(state, slots) != 0;
+}
+
+bool push_game_vm_stack_index(luau_State* state, int index) noexcept
+{
+	if (state == nullptr || check_stack == nullptr || game_pushvalue == nullptr)
+		return false;
+	if (!check_stack(state, 1)) return false;
+	game_pushvalue(state, index);
+	return true;
+}
+
+bool append_game_vm_stack_value(
+	luau_State* state, luau_TValue value) noexcept
+{
+	if (state == nullptr || check_stack == nullptr || gc_barrierback == nullptr)
+		return false;
+	return checked_stack_append(*state, value,
+		[state](int slots) { return check_stack(state, slots) != 0; },
+		[state]
+		{
+			gc_barrierback(state, reinterpret_cast<luau_GCObject*>(state),
+				&state->gclist);
+		});
+}
+
+bool append_game_vm_stack_value_reserved(
+	luau_State* state, luau_TValue value) noexcept
+{
+	// The caller owns the wider host+argument+scratch proof. This final append
+	// gate independently proves both physical storage and the current CallInfo
+	// window. check_stack may allocate or raise a DE Luau error and must never
+	// run while native C++ lock/generation leases are live outside protection.
+	if (state == nullptr || gc_barrierback == nullptr
+		|| state->stack == nullptr || state->outtop == nullptr
+		|| state->stack_last == nullptr || state->ci == nullptr
+		|| state->ci->top == nullptr || state->outtop < state->stack
+		|| state->outtop >= state->stack_last
+		|| state->ci->top > state->stack_last
+		|| state->outtop >= state->ci->top)
+	{
+		return false;
+	}
+	if ((state->marked & native_gc_black_mask_u43) != 0)
+	{
+		gc_barrierback(state, reinterpret_cast<luau_GCObject*>(state),
+			&state->gclist);
+	}
+	*state->outtop++ = value;
+	return true;
+}
+
+void maybe_wrap_global(luau_State* state, std::uint32_t name_hash) noexcept
+{
+	// TopMenu executes and publishes Initialize inside the original loader call.
+	// Observe that exact SETGLOBAL while the semantic TopMenu load boundary is
+	// active, then replace only Initialize's captured row-builder upvalue. This
+	// binds the extension to DE's base script instead of polling UI instances.
+	try
+	{
+		if (active_pause_load_boundary.active
+			&& subsystem_enabled.load(std::memory_order_acquire)
+			&& state != nullptr && state->outtop != nullptr
+			&& wf_hash != nullptr
+			&& active_pause_load_boundary.owner_thread
+				== static_cast<std::uint32_t>(GetCurrentThreadId())
+			&& name_hash == wf_hash("Initialize"))
+		{
+			const auto assignment = ++active_pause_load_boundary.initialize_assignments;
+			const auto assigned = state->outtop[-1];
+			if (assignment <= 4)
+			{
+				std::ostringstream observed;
+				observed << "RENOVICE Scripts UI SETGLOBAL OBSERVE key=" << std::hex
+					<< active_pause_load_boundary.body_key << std::dec
+					<< " assignment=" << assignment
+					<< " tag=" << assigned.type
+					<< " identity="
+					<< reinterpret_cast<void*>(assigned.value.as_uintptr);
+				luau_Closure* closure = nullptr;
+				if (readable_lua_closure(assigned, closure))
+				{
+					observed << " is_c=" << (closure->isC ? 1 : 0)
+						<< " upvalues="
+						<< static_cast<unsigned int>(closure->nupvalues)
+						<< " stacksize="
+						<< static_cast<unsigned int>(closure->stacksize)
+						<< " env=" << closure->env
+						<< " proto="
+						<< (closure->isC ? nullptr : closure->l.p);
+				}
+				config::verbose(observed.str());
+			}
+			const bool attached = decorate_pause_initialize_assignment(
+				active_pause_load_boundary.body_key,
+				state,
+				assigned,
+				"setglobal");
+			std::ostringstream result;
+			result << "RENOVICE Scripts UI SETGLOBAL RESULT "
+				<< (attached ? "PASS" : "FAIL")
+				<< " key=" << std::hex
+				<< active_pause_load_boundary.body_key << std::dec
+				<< " assignment=" << assignment;
+			config::verbose(result.str());
+		}
+	}
+	catch (...)
+	{
+		config::log("RENOVICE Scripts UI SETGLOBAL RESULT FAIL reason=exception");
+	}
+
+	if (!retracted_cached_card_export_decorator_enabled.load(
+			std::memory_order_acquire)
+		|| !subsystem_enabled.load(std::memory_order_acquire)
+		|| !observe_target_addons.load(std::memory_order_acquire)
+		|| state == nullptr || state->stack == nullptr || state->outtop == nullptr
+		|| state->ci == nullptr
+		|| state->ci->func == nullptr || luau_pushcclosurek == nullptr
+		|| wf_hash == nullptr)
+	{
+		return;
+	}
+	if (ability_card_export_hash == 0)
+	{
+		ability_card_export_hash = wf_hash("GetAbilityUpgradeLevelInfo");
+	}
+	if (name_hash != ability_card_export_hash || state->outtop == state->intop)
+	{
+		return;
+	}
+	const auto assigned_slot_offset = luau_savestack(state, state->outtop - 1);
+	auto* assigned_slot = luau_restorestack(state, assigned_slot_offset);
+	luau_Closure* assigned_closure = nullptr;
+	if (!readable_lua_closure(*assigned_slot, assigned_closure)
+		|| (assigned_closure->isC
+			&& assigned_closure->c.func == &ability_card_wrapper))
+	{
+		return;
+	}
+	std::uint64_t target_key = 0;
+	{
+		std::lock_guard lock(generation_mutex);
+		// The value being assigned is the module export. The current frame is
+		// the VM's SETGLOBAL helper and does not establish script ownership. This
+		// legacy API path is only a fallback; VM SETGLOBAL bytecode does not call
+		// it, so natural module loads use decorate_target_card_export instead.
+		target_key = target_key_for_closure_locked(state, *assigned_slot);
+	}
+	if (target_key == 0) return;
+	ScopedVmApiFrame frame_capacity(state);
+	require_stack(state, 4);
+	assigned_slot = luau_restorestack(state, assigned_slot_offset);
+	const auto original = *assigned_slot;
+	push_stack_value(state, original);
+	if (!luau_push_lightuserdata(
+		state, reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_key))))
+	{
+		state->outtop = assigned_slot + 1;
+		return;
+	}
+	luau_pushcclosurek(
+		state, &ability_card_wrapper,
+		"RENOVICE after-card dispatcher", 2, nullptr);
+	prepare_stack_write(state);
+			*assigned_slot = state->outtop[-1];
+	state->outtop = assigned_slot + 1;
+	log_native_hook_once(
+		state, target_key, "GetAbilityUpgradeLevelInfo.attach");
+}
+
+bool execute_module_refresh(
+	const std::string& name,
+	const std::vector<unsigned char>& bytes,
+	void* environment,
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle
+)
+{
+	if (bytes.empty() || environment == nullptr || manager == nullptr || name_handle == nullptr)
+	{
+		return false;
+	}
+	Chunk chunk;
+	chunk.name = name;
+	chunk.bytes = bytes;
+	chunk.kind = ScriptKind::Ordinary;
+	return run_chunk(chunk, state, nullptr, environment, false, manager, name_handle);
+}
+
+struct NativeModuleRefreshLeafContext
+{
+	void* manager = nullptr;
+	void* descriptor = nullptr;
+	const unsigned char* bytecode = nullptr;
+	std::size_t bytecode_size = 0;
+	void** body_slot = nullptr;
+	std::uint32_t* size_slot = nullptr;
+	void* game_buffer = nullptr;
+	bool guard_prepared = false;
+	bool completed = false;
+	bool loaded = false;
+	bool native_fault = false;
+	bool outer_error_jump_restored = false;
+	int loader_status = -1;
+	unsigned long fault_code = 0;
+	void* fault_address = nullptr;
+	int fault_stage = 0;
+};
+static_assert(std::is_trivially_copyable_v<NativeModuleRefreshLeafContext>);
+
+// BEGIN NATIVE_MODULE_REFRESH_PROTECTED_LEAF
+// The VEH target lives inside the outer DE raw-protected frame. A native fault
+// in Loader may therefore jump across only the nested Loader raw runner. The
+// fault branch restores the outer DE error-jump record before returning to the
+// outer runner, whose normal epilogue restores ci, ci->top, intop and outtop.
+// This leaf must remain destructor-free.
+void native_module_refresh_protected_leaf(
+	luau_State* state,
+	void* raw_context) noexcept
+{
+	auto* const context = static_cast<NativeModuleRefreshLeafContext*>(
+		raw_context);
+	if (context == nullptr || state == nullptr || context->manager == nullptr
+		|| context->descriptor == nullptr || context->bytecode == nullptr
+		|| context->bytecode_size == 0 || context->body_slot == nullptr
+		|| context->size_slot == nullptr || game_allocate == nullptr)
+	{
+		return;
+	}
+	if (guard.active != 0 || guard.handler != nullptr)
+	{
+		context->completed = true;
+		return;
+	}
+
+	std::memset(&guard, 0, sizeof(guard));
+	guard.state = state;
+	guard.base_offset = luau_savestack(state, state->outtop);
+	guard.thread_id = GetCurrentThreadId();
+	if (!capture_guard_outer_error_jump(state))
+	{
+		context->completed = true;
+		return;
+	}
+	guard.handler = AddVectoredExceptionHandler(1, fault_handler);
+	if (guard.handler == nullptr)
+	{
+		context->completed = true;
+		return;
+	}
+	context->guard_prepared = true;
+	if (__builtin_setjmp(guard.jump) != 0)
+	{
+		context->native_fault = true;
+		context->fault_stage = guard.fault_stage;
+		context->fault_code = guard.fault_code;
+		context->fault_address = guard.fault_address;
+		context->outer_error_jump_restored =
+			restore_guard_outer_error_jump_after_fault();
+		if (context->game_buffer != nullptr
+			&& *context->body_slot == context->game_buffer)
+		{
+			*context->body_slot = nullptr;
+			*context->size_slot = 0;
+		}
+		disarm_guard_exception_handler();
+		context->completed = true;
+		return;
+	}
+	RENOVICE_GUARD_STORE_FRAME_REGISTER(guard.jump);
+
+	guard.active = 1;
+	guard.stage = 29;
+	context->game_buffer = game_allocate(context->bytecode_size, 0);
+	if (context->game_buffer == nullptr
+		|| IsBadWritePtr(context->game_buffer, context->bytecode_size))
+	{
+		disarm_guard_exception_handler();
+		context->completed = true;
+		return;
+	}
+	std::memcpy(
+		context->game_buffer, context->bytecode, context->bytecode_size);
+
+	guard.stage = 30;
+	*context->body_slot = context->game_buffer;
+	*context->size_slot = static_cast<std::uint32_t>(context->bytecode_size);
+	const auto loader_result = invoke_stock_loader_protected(
+		state, context->manager, context->descriptor,
+		StockLoaderErrorPolicy::ContainAndRestore);
+	context->loader_status = loader_result.status;
+	if (loader_result.admitted && !loader_result.restored)
+	{
+		if (*context->body_slot == context->game_buffer)
+		{
+			*context->body_slot = nullptr;
+			*context->size_slot = 0;
+		}
+		abandon_guard_without_vm_access();
+		context->completed = true;
+		return;
+	}
+	context->loaded = loader_result.admitted && loader_result.restored
+		&& loader_result.status == 0 && loader_result.returned
+		&& loader_result.value;
+	if (loader_result.status != 0
+		&& *context->body_slot == context->game_buffer)
+	{
+		*context->body_slot = nullptr;
+		*context->size_slot = 0;
+	}
+	if (context->guard_prepared) disarm_guard_exception_handler();
+	context->completed = true;
+}
+// END NATIVE_MODULE_REFRESH_PROTECTED_LEAF
+
+bool execute_native_module_refresh(
+	const std::string& name,
+	const std::vector<unsigned char>& bytes,
+	luau_State* state,
+	void* manager,
+	void* descriptor
+)
+{
+	std::lock_guard execution_lock(lua_execution_mutex);
+	ScopedExecutionDepth execution_depth;
+	if (bytes.empty() || !valid_chunk_size(bytes.size())
+		|| state == nullptr || manager == nullptr || descriptor == nullptr
+		|| diagnostics::bad_read_ptr(state, sizeof(luau_State))
+		|| diagnostics::bad_read_ptr(manager, 0x28) || IsBadWritePtr(descriptor, 0x44))
+	{
+		return false;
+	}
+	auto* manager_state = *reinterpret_cast<luau_State**>(
+		reinterpret_cast<unsigned char*>(manager) + 0x20);
+	if (manager_state == nullptr || diagnostics::bad_read_ptr(manager_state, sizeof(luau_State))
+		|| manager_state->global_state == nullptr
+		|| manager_state->global_state != state->global_state
+		|| manager_state->outtop == nullptr)
+	{
+		return false;
+	}
+	auto** body_slot = reinterpret_cast<void**>(
+		reinterpret_cast<unsigned char*>(descriptor) + 0x38);
+	auto* size_slot = reinterpret_cast<std::uint32_t*>(
+		reinterpret_cast<unsigned char*>(descriptor) + 0x40);
+	if (*body_slot != nullptr || *size_slot != 0)
+	{
+		conout << "RENOVICE native module refresh skipped " << name
+			<< ": descriptor is already carrying bytecode" << std::endl;
+		return false;
+	}
+	NativeModuleRefreshLeafContext context{};
+	context.manager = manager;
+	context.descriptor = descriptor;
+	context.bytecode = bytes.data();
+	context.bytecode_size = bytes.size();
+	context.body_slot = body_slot;
+	context.size_slot = size_slot;
+	const auto protected_result = de_vm_authority::run_current_vm_protected(
+		manager_state, &native_module_refresh_protected_leaf, &context);
+	// If an outer DE escape skipped the leaf epilogue, retire its native handler
+	// only after the shared runner has restored the exact VM frame.
+	if (context.guard_prepared) disarm_guard_exception_handler();
+	if (!protected_result.admitted || !protected_result.restored
+		|| protected_result.status != 0 || !context.completed)
+	{
+		if (context.game_buffer != nullptr
+			&& *body_slot == context.game_buffer)
+		{
+			*body_slot = nullptr;
+			*size_slot = 0;
+		}
+		return false;
+	}
+	if (context.native_fault)
+	{
+		std::ostringstream failure;
+		failure << "RENOVICE native module refresh FAULT " << name
+			<< " stage=" << context.fault_stage
+			<< " exception_code=" << static_cast<std::uint32_t>(
+				context.fault_code)
+			<< " address=" << context.fault_address
+			<< " outer_error_jump_restored="
+			<< context.outer_error_jump_restored;
+		config::error(failure.str());
+		return false;
+	}
+	std::ostringstream result;
+	result << "RENOVICE native module refresh "
+		<< (context.loaded ? "PASS" : "FAIL")
+		<< " " << name << " descriptor=" << descriptor
+		<< " bytes=" << bytes.size();
+	config::info(result.str());
+	return context.loaded;
+}
+
+InitialiseResult initialise()
+{
+	const bool diagnostics_ready = reconcile_process_fault_diagnostics();
+	const std::string diagnostics_state = !diagnostics_ready
+		? "RENOVICE native null-fault diagnostics unavailable"
+		: config::diagnostics_enabled()
+			? "RENOVICE native null-fault diagnostics armed"
+			: "RENOVICE native null-fault diagnostics absent while diagnostics are off";
+	config::error(diagnostics_state);
+	const bool safe_tick_registered = safe_runtime_tick.load(
+		std::memory_order_acquire) != nullptr;
+	const std::string safe_tick_state = safe_tick_registered
+		? "RENOVICE pending-only transaction drain registered: outer VM return; legacy Pluto scheduler excluded"
+		: "RENOVICE transaction drain unavailable: callback not registered";
+	config::info(safe_tick_state);
+	const bool control_poll_registered = safe_runtime_control_poll.load(
+		std::memory_order_acquire) != nullptr;
+	const std::string control_poll_state = control_poll_registered
+		? "RENOVICE F9 latch registered: Lua-free owner-thread VM returns"
+		: "RENOVICE F9 latch unavailable: control callback not registered";
+	config::info(control_poll_state);
+	std::vector<Chunk> snapshot;
+	std::vector<std::uint64_t> target_keys;
+	std::vector<Chunk> startup_optional_bridges;
+	if (!scan_snapshot(snapshot, target_keys, startup_optional_bridges))
+	{
+		return InitialiseResult::Failed;
+	}
+	{
+		std::lock_guard lock(generation_mutex);
+		configured_target_keys = target_keys;
+	}
+	observe_target_addons.store(!target_keys.empty(), std::memory_order_release);
+	if (!install_loader_hook())
+	{
+		return InitialiseResult::Failed;
+	}
+	active_chunks = std::move(snapshot);
+	subsystem_enabled.store(true, std::memory_order_release);
+	scripts_ui_enabled.store(std::any_of(
+		active_chunks.begin(), active_chunks.end(), [](const Chunk& chunk)
+		{
+			return is_internal_scripts_ui_bridge(chunk.name);
+		}), std::memory_order_release);
+	startup_pending.store(true, std::memory_order_release);
+	{
+		const std::string architecture = "RENOVICE Scripts UI architecture="
+			+ std::string(pause_menu_architecture_marker);
+		config::info(architecture);
+		const std::string ui_state = scripts_ui_enabled.load(
+			std::memory_order_acquire)
+			? "RENOVICE Scripts UI enabled: required NAMECALL bridge configured"
+			: "RENOVICE Scripts UI disabled: required NAMECALL bridge absent; stock TopMenu preserved";
+		config::info(ui_state);
+	}
+	const auto addons = std::count_if(active_chunks.begin(), active_chunks.end(), [](const Chunk& chunk)
+	{
+		return chunk.kind == ScriptKind::ManagedAddon;
+	});
+	const auto target_addons = std::count_if(
+		active_chunks.begin(), active_chunks.end(), [](const Chunk& chunk)
+		{
+			return chunk.kind == ScriptKind::TargetManagedAddon;
+		});
+	if (config::logging_enabled()) conout << "RENOVICE additive injection enabled: staged_chunks=" << active_chunks.size()
+		<< " managed_addons=" << addons
+		<< " target_managed_addons=" << target_addons
+		<< " observed_target_keys=" << target_keys.size()
+		<< " (legacy persist/spawn disabled)" << std::endl;
+	return InitialiseResult::Enabled;
+}
+
+void set_safe_runtime_tick(SafeRuntimeTick callback) noexcept
+{
+	safe_runtime_tick.store(callback, std::memory_order_release);
+}
+
+void set_safe_runtime_control_poll(SafeRuntimeControlPoll callback) noexcept
+{
+	safe_runtime_control_poll.store(callback, std::memory_order_release);
+}
+
+void notify_swig_types_ready()
+{
+	if (!subsystem_enabled.load(std::memory_order_acquire)
+		|| wf_hash == nullptr)
+	{
+		return;
+	}
+	if (observe_target_addons.load(std::memory_order_acquire))
+	{
+		bool target_configured = false;
+		{
+			std::lock_guard lock(generation_mutex);
+			target_configured = target_chunks_configured_locked();
+		}
+		if (target_configured)
+		{
+			if (run_script_hash == 0) run_script_hash = wf_hash("RunScript");
+			if (!ensure_run_script_observer())
+			{
+				config::log(
+					"RENOVICE RunScript observer deferred after SWIG registry readiness");
+			}
+		}
+	}
+	reconcile_native_hook_contract("swig-ready-reconcile");
+}
+
+void poll_f9(bool allow_reload) noexcept
+{
+	if (!subsystem_enabled.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	const auto key_state = GetAsyncKeyState(VK_F9);
+	const bool down = (key_state & 0x8000) != 0;
+	const bool pressed_since_poll = (key_state & 0x0001) != 0;
+	if (consume_f9_signal(down, pressed_since_poll, allow_reload, f9_was_down))
+	{
+		const bool already_pending = f9_pending.exchange(true, std::memory_order_acq_rel);
+		if (!already_pending)
+		{
+			reload_request_sequence.fetch_add(1, std::memory_order_acq_rel);
+			config::info("RENOVICE F9 QUEUED source=GetAsyncKeyState");
+		}
+	}
+}
+
+void request_reload(const char* source) noexcept
+{
+	if (!subsystem_enabled.load(std::memory_order_acquire)) return;
+	const bool already_pending = f9_pending.exchange(true, std::memory_order_acq_rel);
+	if (!already_pending)
+	{
+		reload_request_sequence.fetch_add(1, std::memory_order_acq_rel);
+		std::string message = "RENOVICE reload QUEUED source=";
+		message += source != nullptr ? source : "internal";
+		config::info(message);
+	}
+}
+
+bool reload_pending() noexcept
+{
+	return subsystem_enabled.load(std::memory_order_acquire)
+		&& f9_pending.load(std::memory_order_acquire);
+}
+
+bool runtime_work_pending() noexcept
+{
+#if defined(RENOVICE_SETTINGS_PROBE_P0)
+	// Diagnostic probe build: an explicit F12 open request is a pending,
+	// user-initiated transaction exactly like F9 (never periodic work).
+	if (subsystem_enabled.load(std::memory_order_acquire)
+		&& settings_probe_open_pending.load(std::memory_order_acquire))
+	{
+		return true;
+	}
+#endif
+	return subsystem_enabled.load(std::memory_order_acquire)
+		&& safe_runtime_transaction_should_run(
+			f9_pending.load(std::memory_order_acquire),
+			startup_pending.load(std::memory_order_acquire));
+}
+
+#if defined(RENOVICE_SETTINGS_PROBE_P0)
+void poll_settings_probe_hotkey(bool allow_open) noexcept
+{
+	if (!subsystem_enabled.load(std::memory_order_acquire)) return;
+	const auto key_state = GetAsyncKeyState(VK_F12);
+	const bool down = (key_state & 0x8000) != 0;
+	const bool pressed_since_poll = (key_state & 0x0001) != 0;
+	if (consume_f9_signal(down, pressed_since_poll, allow_open, settings_probe_key_was_down))
+	{
+		if (!settings_probe_open_pending.exchange(true, std::memory_order_acq_rel))
+		{
+			config::log("RENOVICE SETTINGS PROBE H-1 hotkey QUEUED key=F12 source=GetAsyncKeyState");
+		}
+	}
+}
+#endif
+
+void drain(luau_State* state)
+{
+	if (observe_target_addons.load(std::memory_order_acquire)
+		&& !run_script_native_hook_enabled)
+	{
+		bool have_configured_target_addon = false;
+		{
+			std::lock_guard lock(generation_mutex);
+			have_configured_target_addon = target_chunks_configured_locked();
+		}
+		if (have_configured_target_addon && wf_hash != nullptr)
+		{
+			if (run_script_hash == 0)
+			{
+				run_script_hash = wf_hash("RunScript");
+			}
+			ensure_run_script_observer();
+		}
+	}
+	reconcile_native_hook_contract("drain-reconcile");
+	const auto log_deferred_reload = [](const char* reason)
+	{
+		if (!f9_pending.load(std::memory_order_acquire)) return;
+		const auto sequence = reload_request_sequence.load(std::memory_order_acquire);
+		if (sequence == last_drain_deferred_reload_sequence_logged
+			&& reason == last_drain_deferred_reason)
+		{
+			return;
+		}
+		std::string message = "RENOVICE F9 DRAIN deferred reason=";
+		message += reason;
+		message += " sequence=" + std::to_string(sequence);
+		config::log(message);
+		last_drain_deferred_reload_sequence_logged = sequence;
+		last_drain_deferred_reason = reason;
+	};
+	if (!subsystem_enabled.load(std::memory_order_acquire))
+	{
+		log_deferred_reload("subsystem-disabled");
+		return;
+	}
+	if (!context_ready.load(std::memory_order_acquire))
+	{
+		log_deferred_reload("context-unavailable");
+		return;
+	}
+	if (state == nullptr || diagnostics::bad_read_ptr(state, sizeof(luau_State)))
+	{
+		log_deferred_reload("state-unavailable");
+		return;
+	}
+	if (state->global_state == nullptr
+		|| state->global_state
+			!= captured_global_state.load(std::memory_order_acquire))
+	{
+		log_deferred_reload("wrong-vm");
+		return;
+	}
+	if (static_cast<std::uint32_t>(GetCurrentThreadId())
+		!= captured_owner_thread.load(std::memory_order_acquire))
+	{
+		log_deferred_reload("wrong-owner-thread");
+		return;
+	}
+	const auto lua_blocker = inspect_lua_mutation_boundary(state);
+	if (lua_blocker != LuaMutationBoundaryBlocker::Ready)
+	{
+		log_deferred_reload(lua_mutation_boundary_label(lua_blocker));
+		return;
+	}
+	if (execution_running.exchange(true, std::memory_order_acq_rel))
+	{
+		log_deferred_reload("transaction-already-running");
+		return;
+	}
+	struct ExecutionReset
+	{
+		~ExecutionReset()
+		{
+			execution_running.store(false, std::memory_order_release);
+		}
+	} execution_reset;
+
+#if defined(RENOVICE_SETTINGS_PROBE_P0)
+	// Phase 0 probe: one queued F12 open runs here, on the exact captured VM,
+	// owner thread and mutation-safe outer return that F9 uses.
+	if (settings_probe_open_pending.exchange(false, std::memory_order_acq_rel))
+	{
+		run_settings_probe_hotkey_open(state);
+	}
+#endif
+	const bool reload = f9_pending.exchange(false, std::memory_order_acq_rel);
+	const bool startup = startup_pending.exchange(false, std::memory_order_acq_rel);
+	if (!idle_vm_generation_work_allowed(reload, startup))
+	{
+		return;
+	}
+	if (reload)
+	{
+		config::info("RENOVICE F9 DRAIN entered same-VM script boundary");
+	}
+
+	auto discard_prepared = []
+	{
+		config::discard_prepared_reload();
+		script_control::discard_prepared_reload();
+		packages::discard_prepared_reload();
+		swf::discard_prepared_reload();
+		replacements::discard_prepared_reload();
+		riven::discard_prepared_gate();
+	};
+	auto commit_prepared = [state]
+	{
+		config::commit_prepared_reload();
+		if (!reconcile_process_fault_diagnostics())
+		{
+			config::error("RENOVICE diagnostics lifecycle reconcile FAIL");
+		}
+		engine_damage::reset_budget();
+		caster_stats_budget_used.store(0, std::memory_order_relaxed);
+		caster_calculation_budget_used.store(0, std::memory_order_relaxed);
+		caster_hud_budget_used.store(0, std::memory_order_relaxed);
+        buff_native_stock_sequence.store(0, std::memory_order_relaxed);
+        buff_native_observer_sequence.store(0, std::memory_order_relaxed);
+        buff_native_stock_suppressed.store(false, std::memory_order_relaxed);
+        buff_native_observer_suppressed.store(false, std::memory_order_relaxed);
+        hud_native_stock_sequence.store(0, std::memory_order_relaxed);
+        hud_native_observer_sequence.store(0, std::memory_order_relaxed);
+        hud_native_stock_suppressed.store(false, std::memory_order_relaxed);
+        hud_native_observer_suppressed.store(false, std::memory_order_relaxed);
+		caster_stats_failure_logged.store(false, std::memory_order_relaxed);
+		automatic_damage_failed_vms.clear(); // An explicit F9 commit permits a fresh attempt.
+		addon_trace_sequence.store(0, std::memory_order_relaxed);
+		addon_trace_suppression_logged.store(false, std::memory_order_relaxed);
+		addon_hit_result_sequence.store(0, std::memory_order_relaxed);
+		addon_hit_result_suppression_logged.store(false, std::memory_order_relaxed);
+		{
+			std::lock_guard rate_lock(addon_trace_rate_mutex);
+			addon_trace_rate_limiter.reset();
+			addon_hit_result_rate_limiter.reset();
+		}
+		native_ingress_trace_sequence.store(0, std::memory_order_relaxed);
+		native_ingress_trace_suppression_logged.store(false, std::memory_order_relaxed);
+		automatic_damage_sequence.store(0, std::memory_order_relaxed);
+		automatic_damage_budget_suppression_logged.store(
+			false, std::memory_order_relaxed);
+		automatic_damage_duplicate_suppression_logged.store(
+			false, std::memory_order_relaxed);
+		automatic_damage_runtime_failure_logged.store(
+			false, std::memory_order_relaxed);
+		diagnostic_trace_sequence.store(0, std::memory_order_relaxed);
+		diagnostic_trace_suppression_logged.store(false, std::memory_order_relaxed);
+		diagnostic_trace_install_failure_logged.store(false, std::memory_order_relaxed);
+		diagnostic_trace_callback_failure_logged.store(false, std::memory_order_relaxed);
+		const bool diagnostic_bridge_ready =
+			reconcile_target_diagnostic_bridge_for_current_vm(state);
+		if (!diagnostic_bridge_ready)
+		{
+			conout << "RENOVICE diagnostics bridge reconcile FAIL" << std::endl;
+			config::diagnostic_log(
+				"RENOVICE diagnostics bridge reconcile FAIL",
+				config::DiagnosticsMode::errors);
+		}
+		if (universal_observer_requested(config::flags()))
+		{
+			if (!ensure_automatic_damage_runtime(
+					state, captured_manager, captured_name_handle))
+			{
+				config::diagnostic_log(
+					"RENOVICE AUTO_DAMAGE build=V79 event=runtime-failure phase=F9-commit",
+					config::DiagnosticsMode::errors);
+			}
+			else reset_automatic_damage_runtime(state);
+		}
+		else
+		{
+			if (!clear_automatic_damage_runtime(state))
+			{
+				config::log(
+					"RENOVICE diagnostics lifecycle FAIL reason=automatic-runtime-root-release");
+			}
+			diagnostic_root_cleanup_pending.store(true, std::memory_order_release);
+			if (!clear_diagnostic_module_roots_for_vm(state))
+			{
+				config::log(
+					"RENOVICE diagnostics lifecycle FAIL reason=prototype-root-release");
+			}
+		}
+		reconcile_native_hook_contract("F9-commit-reconcile");
+		script_control::commit_prepared_reload();
+		packages::commit_prepared_reload();
+		// REPLACEMENT_SETTINGS_V1: only the committed package snapshot is readable.
+		replacement_settings::commit(packages::candidate(), "F9");
+		swf::commit_prepared_reload();
+		replacements::commit_prepared_reload();
+		riven::commit_prepared_gate();
+	};
+
+	// Operational (not diagnostic) reporting: the exact member that rejected an
+	// F9 transaction goes to the source log as well as the console. Live run
+	// 2026-09-29 logged only "F9 ROLLBACK before addon staging".
+	const auto reject_prepared_member = [](const char* message)
+	{
+		config::error(message);
+	};
+	bool transaction_valid = true;
+	std::vector<Chunk> candidate;
+	std::vector<std::uint64_t> candidate_target_keys;
+	std::vector<Chunk> candidate_optional_bridges;
+	if (reload)
+	{
+		if (!config::prepare_reload())
+		{
+			reject_prepared_member("RENOVICE F9 configuration reload rejected: previous flags retained");
+			transaction_valid = false;
+		}
+		if (transaction_valid && !script_control::prepare_reload())
+		{
+			reject_prepared_member("RENOVICE F9 script-state reload rejected: previous policy retained");
+			transaction_valid = false;
+		}
+		// Packages are scanned once, after the prepared policy and before the
+		// replacement lane and the Inject scanner, which both consume this one
+		// package snapshot. Per-package faults are package-local inside the
+		// scan; only an unreadable Packages root rejects the transaction.
+		if (transaction_valid && !packages::prepare_reload())
+		{
+			reject_prepared_member("RENOVICE F9 package reload rejected: previous snapshot retained");
+			transaction_valid = false;
+		}
+		if (transaction_valid && !swf::prepare_reload())
+		{
+			reject_prepared_member("RENOVICE F9 SWF reload rejected: previous snapshot retained");
+			transaction_valid = false;
+		}
+		if (transaction_valid && !replacements::prepare_reload())
+		{
+			reject_prepared_member("RENOVICE F9 Lua replacement reload rejected: previous snapshot retained");
+			transaction_valid = false;
+		}
+		// R5: the Riven lock is an optional capability; its gate file never
+		// rejects the transaction. Before R5 an absent riven_lock.cfg (the
+		// normal "off" state) failed this step on MSVC and every F9 rolled
+		// back (live 2026-09-30: settings, Ice Wave and Missions never
+		// re-activated after F9).
+		if (transaction_valid) riven::prepare_gate_reload();
+		if (transaction_valid
+			&& !scan_snapshot(candidate, candidate_target_keys, candidate_optional_bridges))
+		{
+			transaction_valid = false;
+		}
+		if (!transaction_valid) discard_prepared();
+	}
+
+	if (transaction_valid)
+	{
+		if (!reload && !scan_snapshot(candidate, candidate_target_keys, candidate_optional_bridges))
+		{
+			transaction_valid = false;
+		}
+		if (transaction_valid
+			&& apply_generation(
+				candidate, candidate_target_keys,
+				state, reload ? "F9" : "startup", candidate_optional_bridges))
+		{
+			if (reload)
+			{
+				commit_prepared();
+				const bool module_refresh_complete = replacements::reexecute_changed_loaded(state);
+				if (!module_refresh_complete)
+				{
+					if (config::logging_enabled()) conout << "RENOVICE F9 module refresh incomplete; replacement map remains committed for the next natural load" << std::endl;
+				}
+				config::log(module_refresh_complete
+					? "RENOVICE F9 COMMITTED module_refresh=PASS"
+					: "RENOVICE F9 COMMITTED module_refresh=INCOMPLETE");
+			}
+		}
+		else
+		{
+			if (reload) discard_prepared();
+			if (config::logging_enabled()) conout << "RENOVICE RELOAD ROLLBACK: previous managed generation retained when possible" << std::endl;
+			if (reload)
+			{
+				config::log("RENOVICE F9 ROLLBACK during managed generation apply");
+			}
+		}
+	}
+	else if (!transaction_valid)
+	{
+		conout << "RENOVICE RELOAD ROLLBACK: validation failed before addon staging" << std::endl;
+		if (reload)
+		{
+			config::log("RENOVICE F9 ROLLBACK before addon staging");
+		}
+	}
+	maintain_current_vm_generation(state);
+}
+
+bool drain_requested(luau_State* state)
+{
+	if (!reload_pending()) return false;
+	drain(state);
+	return !reload_pending();
+}
+
+// BEGIN LIVE_LITERALS_TARGET_REFRESH (LIVE_LITERALS_V1 / R5-C, 2026-09-30)
+// A target addon binds by the STOCK content key: inspect_target_load hashes the
+// descriptor body before the undump detour swaps replacement or synthesized
+// bytes in, and remember_target_module_identity records the prototype graph of
+// whatever closure the loader stored. A VM-local refresh (F9) calls the stock
+// Loader directly, so the refreshed closure would otherwise stay unknown to the
+// addon until the module's next natural load. Same rule, same owner thread and
+// VM as the refresh; the identity list keeps the old graph for closures of the
+// running instance.
+void remember_refreshed_target_module(
+	luau_State* state,
+	void* manager,
+	const std::uint32_t* name_handle,
+	std::uint64_t key) noexcept
+{
+	try
+	{
+		if (state == nullptr || manager == nullptr || name_handle == nullptr || key == 0
+			|| diagnostics::bad_read_ptr(state, sizeof(luau_State)))
+		{
+			return;
+		}
+		// ENGINE_PARAM_OVERRIDE (R16): the refreshed closure's prototypes are
+		// the ones the next instances run (no-op for keys no recipe names).
+		remember_engine_param_module(key, state, name_handle);
+		if (!observe_target_addons.load(std::memory_order_acquire)
+			|| !target_key_is_configured(key))
+		{
+			return;
+		}
+		remember_target_module_identity(key, state, manager, name_handle);
+		std::ostringstream line;
+		line << "RENOVICE TARGET MODULE REFRESH IDENTITY key=" << std::hex << key << std::dec
+			<< " vm=" << state->global_state << " thread=" << GetCurrentThreadId();
+		config::log(line.str());
+	}
+	catch (...)
+	{
+		config::log("RENOVICE TARGET MODULE REFRESH IDENTITY FAIL reason=native-exception scope=module-local");
+	}
+}
+// END LIVE_LITERALS_TARGET_REFRESH
+}
