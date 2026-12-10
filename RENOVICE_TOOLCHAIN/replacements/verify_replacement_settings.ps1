@@ -122,7 +122,10 @@ while (-not (Test-Path -LiteralPath (Join-Path $workspace 'WORKSPACE.json') -Pat
     if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $workspace) { $workspace = ''; break }
     $workspace = $parent
 }
-$stock = if ($workspace) { Join-Path $workspace "shared\corpus\de-luau-u44.0.2-authoring\$stockName" } else { '' }
+$stock = if ($workspace) {
+    $cand = Join-Path $workspace "archive\deprecated-u44-corpus\de-luau-u44.0.2-authoring\$stockName"
+    if (Test-Path -LiteralPath $cand -PathType Leaf) { $cand } else { Join-Path $workspace "shared\corpus\de-luau-u44.0.2-authoring\$stockName" }
+} else { '' }
 if ($stock -and (Test-Path -LiteralPath $stock -PathType Leaf)) {
     $stockCopy = Copy-GateInput $stock $scratch
     Require ((Get-BodyKey $stockCopy) -eq $fixtureKey) "stock $stockName has content key $fixtureKey (the member filename key)"

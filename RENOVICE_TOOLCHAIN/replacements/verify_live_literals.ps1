@@ -52,9 +52,12 @@ else {
     Write-Output "INFO`tability-editor checkout has no live_literal_patch_core.hpp yet (branch feat/live-literals-recipes-2026-09-30 not merged); pin checked on this side"
 }
 
-# Inputs: the fixture recipe (generated), the stock corpus, the staged baked replacements.
-$corpus = Join-Path $workspace 'shared\corpus\de-luau-u44.0.2-authoring'
-Require (Test-Path -LiteralPath (Join-Path $corpus 'Lotus_Scripts_MobileDefense.lua_B') -PathType Leaf) 'U44 stock corpus present (shared/corpus/de-luau-u44.0.2-authoring)'
+# Inputs: the fixture recipe (generated), the pinned 44.0.2 fixture corpus (archived), the staged baked replacements.
+$corpus = Join-Path $workspace 'archive\deprecated-u44-corpus\de-luau-u44.0.2-authoring'
+if (-not (Test-Path -LiteralPath (Join-Path $corpus 'Lotus_Scripts_MobileDefense.lua_B') -PathType Leaf)) {
+    $corpus = Join-Path $workspace 'shared\corpus\de-luau-u44.0.2-authoring'
+}
+Require (Test-Path -LiteralPath (Join-Path $corpus 'Lotus_Scripts_MobileDefense.lua_B') -PathType Leaf) 'pinned 44.0.2 fixture corpus present (archive/deprecated-u44-corpus/de-luau-u44.0.2-authoring)'
 $baked = Join-Path $workspace 'work\staging\missions-full-package\Packages\Missions'
 $bakedArgument = if (Test-Path -LiteralPath $baked -PathType Container) { ConvertTo-GateLongPath $baked } else { '-' }
 if ($bakedArgument -eq '-') { Write-Output "INFO`tstaged baked package absent; byte-exact synthesis is checked against the pinned SHA-256 only" }

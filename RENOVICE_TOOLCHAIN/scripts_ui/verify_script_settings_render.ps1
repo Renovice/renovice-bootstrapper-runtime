@@ -448,9 +448,13 @@ $planFile = Join-Path $scratch 'r7_tape_plan.txt'
 $previousPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
-    # R9: with the U44 stock corpus the tape also synthesizes every planned module (size, SHA-256, preimages, diff).
-    $corpusDir = Join-Path (Split-Path -Parent $workspaceRepos) 'shared\corpus\de-luau-u44.0.2-authoring'
-    $corpusArgs = if (Test-Path -LiteralPath (Join-Path $corpusDir 'Lotus_Scripts_MobileDefense.lua_B') -PathType Leaf) { @('-Corpus', $corpusDir) } else { @() }
+    # R9: with the pinned 44.0.2 fixture corpus the tape also synthesizes every planned module (size, SHA-256, preimages, diff).
+    $wsRoot = Split-Path -Parent $workspaceRepos
+    $corpusDir = Join-Path $wsRoot 'archive\deprecated-u44-corpus\de-luau-u44.0.2-authoring'
+    if (-not (Test-Path -LiteralPath (Join-Path $corpusDir 'Lotus_Scripts_MobileDefense.lua_B') -PathType Leaf)) {
+        $corpusDir = Join-Path $wsRoot 'shared\corpus\de-luau-u44.0.2-authoring'
+    }
+    $corpusArgs = @(if (Test-Path -LiteralPath (Join-Path $corpusDir 'Lotus_Scripts_MobileDefense.lua_B') -PathType Leaf) { '-Corpus', $corpusDir })
     $tapeOutput = @(& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'RENOVICE_TOOLCHAIN\settings\verify_addon_settings.ps1') -Package ($packageDirs -join ';') -Settings ($settingsFiles -join ';') -Tape $planFile @corpusArgs 2>&1 | ForEach-Object { $_.ToString().TrimEnd("`r") })
     $tapeExit = $LASTEXITCODE
 }

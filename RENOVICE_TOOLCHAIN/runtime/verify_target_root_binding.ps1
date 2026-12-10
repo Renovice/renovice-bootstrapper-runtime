@@ -8,7 +8,10 @@ Set-StrictMode -Version Latest
 $runtimeDir = $PSScriptRoot
 $toolchainDir = Split-Path -Parent $runtimeDir
 $repo = Split-Path -Parent $toolchainDir
-$corpus = [IO.Path]::GetFullPath((Join-Path $repo '..\..\..\shared\corpus\de-luau-u44.0.2-authoring'))
+$corpus = [IO.Path]::GetFullPath((Join-Path $repo '..\..\..\archive\deprecated-u44-corpus\de-luau-u44.0.2-authoring'))
+if (-not (Test-Path -LiteralPath $corpus -PathType Container)) {
+    $corpus = [IO.Path]::GetFullPath((Join-Path $repo '..\..\..\shared\corpus\de-luau-u44.0.2-authoring'))
+}
 $survival = Join-Path $corpus 'Lotus_Scripts_Modes_SurvivalMission.lua_B'
 $unrelated = Join-Path $corpus 'Lotus_Scripts_Arbitration.lua_B'
 foreach ($path in @($survival, $unrelated)) {
