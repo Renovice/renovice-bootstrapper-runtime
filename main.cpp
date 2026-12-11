@@ -1,6 +1,7 @@
 #include "main.hpp"
 
 #include "renovice/config.hpp"
+#include "renovice/content_overlay.hpp"
 #include "renovice/application_frame_profile.hpp"
 #include "renovice/de_vm_authority.hpp"
 #include "renovice/engine_params.hpp"
@@ -2601,6 +2602,7 @@ static void object_type_serialise_propery_text_detour(void* a1, GameString* str,
 
 static void reload_openwf_metadata_and_labels_on_f9()
 {
+	renovice::content_overlay::reload_live_entries();
 #if LABEL_REPLACEMENTS
 	if (check_string_substitutions_hook.isCreated())
 	{
@@ -3422,6 +3424,11 @@ static SOUP_FORCEINLINE void create_all_hooks()
 			if (swf_result == renovice::swf::InitialiseResult::Failed)
 			{
 				conout << "RENOVICE SWF replacements failed closed; stock SWFs remain active." << std::endl;
+			}
+			const auto content_overlay_result = renovice::content_overlay::initialise();
+			if (content_overlay_result == renovice::content_overlay::InitialiseResult::Failed)
+			{
+				conout << "RENOVICE content overlay failed closed; stock Cache.Windows assets remain active." << std::endl;
 			}
 			if (!renovice::riven::initialise())
 			{
@@ -6058,10 +6065,10 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 
 		if (!auto_start_scripts.empty())
 		{
-			ObfusString base_path("OpenWF/Scripts/");
+			const std::string base_path = get_primary_pluto_scripts_dir();
 			for (const auto& path : auto_start_scripts)
 			{
-				start_script_from_file(base_path.str() + path);
+				start_script_from_file(base_path + path);
 			}
 		}
 	}

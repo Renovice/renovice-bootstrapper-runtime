@@ -9,6 +9,7 @@
 
 #include "owf_overlay.hpp"
 #include "owf_web.hpp"
+#include "renovice/content_overlay_core.hpp"
 
 inline soup::Mutex script_log_mtx;
 inline std::string script_log;
@@ -174,9 +175,21 @@ inline owfScript* get_script_by_name(const std::string& name)
 			return scr;
 		}
 	}
+	std::string alternate;
+	if (renovice::content_overlay::swap_pluto_scripts_prefix(name, alternate))
+	{
+		for (const auto& scr : running_scripts)
+		{
+			if (scr->name == alternate)
+			{
+				return scr;
+			}
+		}
+	}
 	return nullptr;
 }
 
+extern std::string get_primary_pluto_scripts_dir();
 extern owfScript* get_script_by_instance_id(size_t instance_id);
 extern void start_script_from_file(std::string&& path);
 extern void start_script_from_string(const std::string& code);

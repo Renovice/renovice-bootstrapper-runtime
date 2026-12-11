@@ -15,7 +15,7 @@ use std::time::Instant;
 #[command(
     name = "build_private",
     version,
-    about = "Standalone parallel Rust builder & 44-gate verifier for RENOVICE bootstrapper-runtime"
+    about = "Standalone parallel Rust builder & 45-gate verifier for RENOVICE bootstrapper-runtime"
 )]
 struct Cli {
     /// Phase 0 in-game settings editor UI diagnostic probe (_renovice_private_msvc_probe)
@@ -95,6 +95,7 @@ const OFFLINE_GATES: &[GateSpec] = &[
     GateSpec { label: "verify_openwf_bridge_bounds", rel_script: "RENOVICE_TOOLCHAIN\\runtime\\verify_openwf_bridge_bounds.ps1", args: &[] },
     GateSpec { label: "verify_module_api", rel_script: "RENOVICE_TOOLCHAIN\\module_api\\verify_module_api.ps1", args: &[] },
     GateSpec { label: "build_export_hook_runtime", rel_script: "RENOVICE_TOOLCHAIN\\export_hook\\build_export_hook_runtime.ps1", args: &["-VerifyOnly"] },
+    GateSpec { label: "verify_content_overlay", rel_script: "RENOVICE_TOOLCHAIN\\content_overlay\\verify_content_overlay.ps1", args: &[] },
 ];
 
 fn main() {

@@ -3547,7 +3547,21 @@ void owfScript::openBgscriptLibs()
 bool owfScript::loadFile(std::string&& path)
 {
 	this->name = std::move(path);
-	if (luaL_loadfile(main, this->name.c_str()) == LUA_OK)
+	std::string disk_path = this->name;
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(disk_path, ec) || ec)
+	{
+		std::string alternate;
+		if (renovice::content_overlay::swap_pluto_scripts_prefix(this->name, alternate))
+		{
+			std::error_code alt_ec;
+			if (std::filesystem::is_regular_file(alternate, alt_ec) && !alt_ec)
+			{
+				disk_path = std::move(alternate);
+			}
+		}
+	}
+	if (luaL_loadfile(main, disk_path.c_str()) == LUA_OK)
 	{
 		coro = lua_newthread(main);
 		luaL_ref(main, LUA_REGISTRYINDEX);
@@ -3650,16 +3664,44 @@ void start_script_from_string(const std::string& code)
 	broadcast_running_scripts_locked();
 }
 
+std::string get_primary_pluto_scripts_dir()
+{
+	std::error_code ec;
+	const std::string pluto_dir = ObfusString("OpenWF/PlutoScripts").str();
+	if (std::filesystem::is_directory(pluto_dir, ec) && !ec)
+	{
+		return pluto_dir + "/";
+	}
+	return ObfusString("OpenWF/Scripts/").str();
+}
+
 JsonArray get_available_scripts()
 {
 	JsonArray arr;
-	for (auto& file : std::filesystem::recursive_directory_iterator(ObfusString("OpenWF/Scripts").str()))
+	std::unordered_set<std::string> seen;
+	const std::string dirs[2] = {
+		ObfusString("OpenWF/PlutoScripts").str(),
+		ObfusString("OpenWF/Scripts").str(),
+	};
+	for (const auto& dir : dirs)
 	{
-		if (std::filesystem::is_regular_file(file))
+		std::error_code ec;
+		if (!std::filesystem::is_directory(dir, ec) || ec) continue;
+		const std::size_t prefix_len = dir.size() + 1;
+		for (std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
 		{
-			auto name = string::fixType(file.path().u8string()).substr(15);
-			soup::string::replaceAll(name, '\\', '/');
-			arr.children.emplace_back(soup::make_unique<JsonString>(std::move(name)));
+			std::error_code file_ec;
+			if (it->is_regular_file(file_ec) && !file_ec)
+			{
+				auto full = string::fixType(it->path().u8string());
+				if (full.size() <= prefix_len) continue;
+				auto name = full.substr(prefix_len);
+				soup::string::replaceAll(name, '\\', '/');
+				if (seen.insert(renovice::content_overlay::ascii_lower_copy(name)).second)
+				{
+					arr.children.emplace_back(soup::make_unique<JsonString>(std::move(name)));
+				}
+			}
 		}
 	}
 	return arr;
