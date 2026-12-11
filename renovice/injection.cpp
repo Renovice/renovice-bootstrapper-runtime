@@ -64,10 +64,12 @@
 #include <base.hpp>
 #include <CompactDetourHook.hpp>
 #include <DetourHook.hpp>
+#include <HttpRequest.hpp>
 #include <Module.hpp>
 #include <Pattern.hpp>
 #include <Pointer.hpp>
 
+#include "../owf_config.hpp"
 #include "../owf_console.hpp"
 #include "../owf_luau.hpp"
 
@@ -621,6 +623,7 @@ std::atomic<void*> captured_global_state = nullptr;
 std::atomic<std::uint32_t> captured_owner_thread = 0;
 std::atomic<SafeRuntimeTick> safe_runtime_tick = nullptr;
 std::atomic<SafeRuntimeControlPoll> safe_runtime_control_poll = nullptr;
+std::atomic<ReloadCommitCallback> reload_commit_callback = nullptr;
 std::atomic_bool first_safe_runtime_tick_logged = false;
 std::atomic_bool subsystem_enabled = false;
 std::atomic_bool startup_pending = false;
@@ -2981,13 +2984,17 @@ bool read_export_hook_requests(
 		base = luau_restorestack(state, base_offset);
 		const auto key = state->outtop[-2];
 		const auto value = state->outtop[-1];
-		const bool key_is_string =
-			(key.type == LUAU_STRING || key.type == deployed_string_tag)
-			&& key.value.as_uintptr != 0
-			&& !diagnostics::bad_read_ptr(reinterpret_cast<void*>(key.value.as_uintptr), 0x18);
+		const bool key_tag_ok =
+			key.type == LUAU_STRING || key.type == deployed_string_tag;
+		const bool key_bad_read = key.value.as_uintptr == 0
+			|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(key.value.as_uintptr), 0x18);
+		const bool key_is_string = key_tag_ok && !key_bad_read;
 		if (!key_is_string || !is_function(value.type))
 		{
-			error = "exports-entry-shape";
+			error = "exports-entry-shape:key_tag=" + std::to_string(key.type)
+				+ ":val_tag=" + std::to_string(value.type)
+				+ ":key_null=" + std::to_string(key.value.as_uintptr == 0 ? 1 : 0)
+				+ ":bad_read=" + std::to_string(key_bad_read ? 1 : 0);
 			state->outtop = base;
 			return false;
 		}
@@ -14220,6 +14227,16 @@ bool lifecycle_operation(
 		context.settings_values = settings_views.data();
 		context.settings_count = settings_views.size();
 	}
+	else if (field != nullptr && std::strcmp(field, "activate") == 0)
+	{
+		// Deliver context.renovice + logging/verbose flags to every addon activate(ctx),
+		// even when the addon has no settings.json declarations.
+		context.deliver_settings = true;
+		context.logging_flag = config::logging_enabled();
+		context.verbose_flag = config::verbose_enabled();
+		context.settings_values = nullptr;
+		context.settings_count = 0;
+	}
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
 		state, &lifecycle_operation_protected_leaf, &context);
 	if (context.guard_prepared)
@@ -19919,6 +19936,92 @@ int labels_api_clear_all(luau_State* state)
 	return 1;
 }
 
+// _T.RENOVICE.server.{get, post} — generic local OpenWF server `/custom/*` HTTP bridge
+// (uses configured server_host/http_port/https_port; strictly scoped to `/custom/` routes).
+int server_api_execute(luau_State* state, const char* method)
+{
+	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 1
+		|| check_stack == nullptr || luau_pushstring == nullptr
+		|| check_stack(state, 3) == 0)
+	{
+		return 0;
+	}
+	std::string path;
+	std::string body;
+	bool valid = labels_api_read_string_arg(state->intop[0], 512, path)
+		&& path.rfind("/custom/", 0) == 0
+		&& path.find_first_of("\r\n ") == std::string::npos;
+	if (valid && luau_gettop(state) >= 2 && state->intop[1].type != LUAU_NIL)
+	{
+		valid = labels_api_read_string_arg(state->intop[1], 16384, body);
+	}
+	bool ok = false;
+	std::string response_body;
+	if (!valid)
+	{
+		response_body = "invalid-path-or-body";
+	}
+	else
+	{
+		try
+		{
+			const auto host = server_host + ":"
+				+ std::to_string(secure_connections ? https_port : http_port);
+			soup::HttpRequest request(method, host, path);
+			request.use_tls = secure_connections;
+			if (!body.empty() || std::strcmp(method, "POST") == 0)
+			{
+				request.setHeader("Content-Type", "application/json");
+				request.setPayload(body);
+			}
+			const auto response = request.execute();
+			if (response.has_value())
+			{
+				ok = response->status_code >= 200 && response->status_code < 300;
+				if (response->body.size() > 65536)
+				{
+					response_body.assign(response->body.data(), 65536);
+				}
+				else
+				{
+					response_body = response->body;
+				}
+			}
+			else
+			{
+				response_body = "no-response";
+			}
+		}
+		catch (const std::exception& e)
+		{
+			response_body = e.what();
+		}
+		catch (...)
+		{
+			response_body = "unknown-exception";
+		}
+	}
+	luau_TValue ok_val{};
+	ok_val.type = LUAU_BOOL;
+	ok_val.value.as_bool = ok ? 1u : 0u;
+	push_stack_value(state, ok_val);
+	if (luau_pushstring(state, response_body.c_str()) == nullptr)
+	{
+		return 1;
+	}
+	return 2;
+}
+
+int server_api_get(luau_State* state)
+{
+	return server_api_execute(state, "GET");
+}
+
+int server_api_post(luau_State* state)
+{
+	return server_api_execute(state, "POST");
+}
+
 // Destructor-free: attaches `.module` and `.labels` onto the rooted `_T.RENOVICE` table.
 void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 {
@@ -19972,6 +20075,13 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 	luau_pushcclosurek(state, &labels_api_clear_all, "RENOVICE.labels.clearAll", 0, nullptr);
 	setfield(state, -2, "clearAll");
 	setfield(state, -2, "labels");
+	// Also attach `_T.RENOVICE.server = { get, post }` (local `/custom/*` endpoints)
+	luau_createtable(state, 0, 2);
+	luau_pushcclosurek(state, &server_api_get, "RENOVICE.server.get", 0, nullptr);
+	setfield(state, -2, "get");
+	luau_pushcclosurek(state, &server_api_post, "RENOVICE.server.post", 0, nullptr);
+	setfield(state, -2, "post");
+	setfield(state, -2, "server");
 	getfield(state, -1, module_api::shared_module_field);
 	base = luau_restorestack(state, base_offset);
 	const bool exact = state->outtop == base + 2 && is_table(base[1].type);
@@ -20805,6 +20915,11 @@ void set_safe_runtime_control_poll(SafeRuntimeControlPoll callback) noexcept
 	safe_runtime_control_poll.store(callback, std::memory_order_release);
 }
 
+void set_reload_commit_callback(ReloadCommitCallback callback) noexcept
+{
+	reload_commit_callback.store(callback, std::memory_order_release);
+}
+
 void notify_swig_types_ready()
 {
 	if (!subsystem_enabled.load(std::memory_order_acquire)
@@ -21101,6 +21216,18 @@ void drain(luau_State* state)
 		swf::commit_prepared_reload();
 		replacements::commit_prepared_reload();
 		riven::commit_prepared_gate();
+		if (const auto cb = reload_commit_callback.load(std::memory_order_acquire); cb != nullptr)
+		{
+			try
+			{
+				cb();
+				config::info("RENOVICE F9 OpenWF metadata+labels reloaded");
+			}
+			catch (...)
+			{
+				config::error("RENOVICE F9 OpenWF metadata+labels reload threw exception");
+			}
+		}
 	};
 
 	// Operational (not diagnostic) reporting: the exact member that rejected an

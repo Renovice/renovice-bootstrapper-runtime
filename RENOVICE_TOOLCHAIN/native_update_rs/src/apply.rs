@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
-const VERIFIER_DUPLICATES: [&str; 1] = ["RENOVICE_TOOLCHAIN/version44/verify_client_44.cpp"];
+const VERIFIER_DUPLICATES: [&str; 1] = ["RENOVICE_TOOLCHAIN/verify-client-rs/src/scanner.rs"];
 
 struct Tree<'a> {
     repo: &'a Path,
@@ -232,21 +232,31 @@ pub fn apply(
         tree.write(rel, text)?;
 
         if let Some(u) = report["facts"].get("undump").filter(|v| v.is_object()) {
-            let rel_c = "RENOVICE_TOOLCHAIN/version44/verify_client_44.ps1";
-            let mut ctext = tree.read(rel_c)?;
-            if !ctext.contains(&format!("Sha256 = \"{}\"", sha)) {
-                let re_end = Regex::new(r"\n\}\)\n\$repo = ").unwrap();
-                let m = re_end
-                    .find(&ctext)
-                    .ok_or_else(|| format!("{}: certified table end not found", rel_c))?;
+            let rel_c = "RENOVICE_TOOLCHAIN/version44/certified_clients.json";
+            let ctext = tree.read(rel_c)?;
+            let mut entries: Vec<Value> = serde_json::from_str(&ctext)
+                .map_err(|e| format!("{}: parse error: {}", rel_c, e))?;
+            let already = entries.iter().any(|e| {
+                e.get("sha256")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.eq_ignore_ascii_case(&sha))
+                    .unwrap_or(false)
+            });
+            if !already {
                 let raw_u = u["raw"].as_u64().unwrap();
                 let rva_u = u["rva"].as_u64().unwrap();
-                let block = format!(
-                    "\n}}, @{{\n    # {}\n    Version = \"{}\"\n    Sha256 = \"{}\"\n    UndumpRaw = \"{:x}\"\n    UndumpRva = \"{:x}\"",
-                    note, build_label, sha, raw_u, rva_u
-                );
-                ctext.insert_str(m.start(), &block);
-                tree.write(rel_c, ctext)?;
+                entries.push(serde_json::json!({
+                    "version": build_label,
+                    "sha256": sha,
+                    "undump_raw": format!("{:x}", raw_u),
+                    "undump_rva": format!("{:x}", rva_u),
+                    "family": family,
+                    "note": note,
+                }));
+                let formatted = serde_json::to_string_pretty(&entries)
+                    .map_err(|e| format!("{}: serialize error: {}", rel_c, e))?
+                    + "\n";
+                tree.write(rel_c, formatted)?;
                 log.push(format!(
                     "{}: certified {} {} undump raw 0x{:x} rva 0x{:x}",
                     rel_c,

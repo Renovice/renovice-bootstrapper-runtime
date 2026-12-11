@@ -36,3 +36,6 @@ RESEARCH/**/source-before/**
 
 RENOVICE_TOOLCHAIN/build-private-rs/target/
 RENOVICE_TOOLCHAIN/object_reflection/verify-object-reflection-exe-rs/target/
+
+RENOVICE_TOOLCHAIN/native_update_rs/target/
+RENOVICE_TOOLCHAIN/verify-client-rs/target/

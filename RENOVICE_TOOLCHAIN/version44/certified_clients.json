@@ -1,0 +1,98 @@
+[
+  {
+    "version": "2026.09.24.13.29",
+    "sha256": "45fa6ad0769cc8ca7fa7e0ffdee65c0c0932e11744146781ad18c45b16e4a81c",
+    "undump_raw": "1919d60",
+    "undump_rva": "191a960",
+    "family": 44,
+    "note": "44.0.0"
+  },
+  {
+    "version": "2026.09.24.13.29",
+    "sha256": "87fc60ce65e015c6c8d4be5ac353538c37392efb6793dd17f0a17cf126d3fb5c",
+    "undump_raw": "1919d60",
+    "undump_rva": "191a960",
+    "family": 44,
+    "note": "44.0.0 (Sideloadify)"
+  },
+  {
+    "version": "2026.09.28.13.06",
+    "sha256": "00cf876132443b8e2bcb7450d05c89d0f8695ec51c5881976f784233dbc94374",
+    "undump_raw": "191a480",
+    "undump_rva": "191b080",
+    "family": 44,
+    "note": "Hotfix 44.0.2 (Steam)"
+  },
+  {
+    "version": "2026.09.28.13.06",
+    "sha256": "0124f0b93516e60ae362c59090809de24a42551143a6adf84963bd2120ab7d33",
+    "undump_raw": "191a480",
+    "undump_rva": "191b080",
+    "family": 44,
+    "note": "Hotfix 44.0.2 (Sideloadify 1.1.0; identical executable code)"
+  },
+  {
+    "version": "2026.09.30.14.45",
+    "sha256": "e546599b62d0574db955fc93a6434728625be72ca1a0731e475d1ffa350ccf05",
+    "undump_raw": "191a100",
+    "undump_rva": "191ad00",
+    "family": 44,
+    "note": "2026.09.30.14.45 (native update tool 2026-10-04)"
+  },
+  {
+    "version": "2026.09.30.14.45",
+    "sha256": "ab759d955ee56d08be6f27e2a4272914d64f216196ece8e994393f4a5c92db4d",
+    "undump_raw": "191a100",
+    "undump_rva": "191ad00",
+    "family": 44,
+    "note": "2026.09.30.14.45 (native update tool 2026-10-04)"
+  },
+  {
+    "version": "2026.10.06.16.12",
+    "sha256": "5802cf434999cdc563baab562e74999ebe55396d93f8f98d7d77c4b19e11cf77",
+    "undump_raw": "191a120",
+    "undump_rva": "191ad20",
+    "family": 44,
+    "note": "2026.10.06.16.12 (native update tool 2026-10-08)"
+  },
+  {
+    "version": "2026.10.08.13.05",
+    "sha256": "5be8e18f2d1cc9a3c78365db2d6bde9ba073ef2020fbd562e9254433fb69e8c5",
+    "undump_raw": "1919e30",
+    "undump_rva": "191aa30",
+    "family": 44,
+    "note": "2026.10.08.13.05 (native update tool 2026-10-09)"
+  },
+  {
+    "version": "2026.10.22.13.12",
+    "sha256": "eec0dbd7078cd6e1f2402fc953ec2741e87a6fb2658ec288be195aac75a1e76d",
+    "undump_raw": "1919e30",
+    "undump_rva": "191aa30",
+    "family": 44,
+    "note": "2026.10.22.13.12 (native update tool 2026-10-27)"
+  },
+  {
+    "version": "2026.10.28.09.54",
+    "sha256": "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb",
+    "undump_raw": "191a010",
+    "undump_rva": "191ac10",
+    "family": 44,
+    "note": "2026.10.28.09.54 (native update tool 2026-11-19)"
+  },
+  {
+    "version": "2026.12.08.23.26",
+    "sha256": "c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c",
+    "undump_raw": "1930d40",
+    "undump_rva": "1931940",
+    "family": 45,
+    "note": "45.0.0 Tau (2026.12.08.23.26)"
+  },
+  {
+    "version": "2026.12.09.13.55",
+    "sha256": "8a0623402d2d4c2c6d363510ec295c80558cdb2b32e963f239c1af256f8fadcd",
+    "undump_raw": "192f860",
+    "undump_rva": "1930460",
+    "family": 45,
+    "note": "45.0.1 Tau (2026.12.09.13.55)"
+  }
+]

@@ -273,13 +273,14 @@ fn proposed_rows(
         out.push(format!("\"supported_builds_{}\" += \"{}\"", fam, bl));
         out.push(format!("\"supported_client_sha256_{}\" += \"{}\"", fam, sha));
         if let Some(u) = report["facts"].get("undump").filter(|v| v.is_object()) {
-            out.push("// RENOVICE_TOOLCHAIN/version44/verify_client_44.ps1".to_string());
+            out.push("// RENOVICE_TOOLCHAIN/version44/certified_clients.json".to_string());
             out.push(format!(
-                "@{{ Version = \"{}\"; Sha256 = \"{}\"; UndumpRaw = \"{:x}\"; UndumpRva = \"{:x}\" }}",
+                "{{ \"version\": \"{}\", \"sha256\": \"{}\", \"undump_raw\": \"{:x}\", \"undump_rva\": \"{:x}\", \"family\": {} }}",
                 bl,
                 sha,
                 u["raw"].as_u64().unwrap_or(0),
-                u["rva"].as_u64().unwrap_or(0)
+                u["rva"].as_u64().unwrap_or(0),
+                fam
             ));
             out.push(String::new());
         }

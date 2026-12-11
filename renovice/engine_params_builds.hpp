@@ -91,7 +91,7 @@ struct BuildRegistration {
     std::array<ByteCheck, 8> checks;
 };
 
-inline constexpr std::array<BuildRegistration, 7> registered_builds{{
+inline constexpr std::array<BuildRegistration, 8> registered_builds{{
     {
         "44.0.2 2026.09.28.13.06",
         {"00cf876132443b8e2bcb7450d05c89d0f8695ec51c5881976f784233dbc94374",
@@ -390,6 +390,52 @@ inline constexpr std::array<BuildRegistration, 7> registered_builds{{
              "1549c7c1ffffffff4c8bc6498bd6488bcbe871874300",
              "apply-param-key-then-value-contract-mismatch"},
             {0xef5fb2,
+             "8b480c498b1283f908741783f90a7409c7420c00000000eb1a488b00488b4858eb07488b00488b4810c7420c0700000048890a49830210",
+             "getfenv-function-env-contract-mismatch"},
+        }},
+    },
+    {
+        "45.0.1 2026.12.09.13.55",
+        {
+            "8a0623402d2d4c2c6d363510ec295c80558cdb2b32e963f239c1af256f8fadcd",
+            "62ee408fbf604e06d331e0bc54384b89a7c2dc41a047608c48dcf302c69a88eb",
+        },
+        0x192f340,
+        0xaed008b8,
+        {
+            0x08, 0x18, 0x30,
+            0x10, 0x0c,
+            1, 3, 7, 8,
+            0x03, 0x10, 0x18,
+            15, 0x10, 0x88, 0xa8,
+            0x04, 0x06, 0x10, 0x30, 0x38, 0x20,
+            {0, 1},
+        },
+        {{
+            {0x192f340,
+             "48895c240848896c24104889742418574883ec30410fb64004498bd9498bf0488bea488bf983f80e0f87c3020000",
+             "push-value-prologue-or-type-dispatch-mismatch"},
+            {0x192f6f8,
+             "83f3920183f39201",
+             "push-value-number-types-not-shared"},
+            {0x192f383,
+             "4883fbff741948c1e305488bcf49035830f30f100be8d35fe7ffe93e030000f3410f104810498d5810488bcfe8bc5fe7ffe927030000",
+             "push-value-number-handler-mismatch"},
+            {0x17a53fd,
+             "488b07488b5c2448f30f11300f28742420c7400c03000000488307104883c4305fc3",
+             "lua-pushnumber-mismatch"},
+            {0x10e0a00,
+             "488b41088910c7400c010000004883410810c3",
+             "hash-key-push-mismatch"},
+            {0xd000d0,
+             "b8b808d0ae4885d2741e660f1f440000440fb601488d49014433c04169c0930100014883ea0175e8f7d0c1c011c3",
+             "name-hash-seed-or-algorithm-mismatch"},
+            {0x10a1a0d,
+             "e8bee6c5ff8bd0488bcbe8e4ef0300807e06007458488bcee806fb66004533c08bd0488bcb488be8e8a6743fff488bcbe8be826c0033"
+             "ff448bf84885ed74430f1f40004c8bcf4c8bc6498bd6488bcbe8dfd88800448d4701418bd7488bcbe890d8a0ff48ffc7483bfd72d8eb"
+             "1549c7c1ffffffff4c8bc6498bd6488bcbe8b1d88800",
+             "apply-param-key-then-value-contract-mismatch"},
+            {0xe5ba22,
              "8b480c498b1283f908741783f90a7409c7420c00000000eb1a488b00488b4858eb07488b00488b4810c7420c0700000048890a49830210",
              "getfenv-function-env-contract-mismatch"},
         }},

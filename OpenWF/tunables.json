@@ -3,9 +3,10 @@
 	"min_gv_for_overlay": { "$gv": "33.0.0" }, // Overlay is not working greatly in U15, U22.13.4.
 	"min_gv_for_scripting": { "$gv": "33.0.0" },
 	"toonew": { "$gv": "46.0.0" },
-    "supported_builds_45": ["2026.12.08.23.26"],
+    "supported_builds_45": ["2026.12.08.23.26", "2026.12.09.13.55"],
     "supported_client_sha256_45": [
 		"c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c", // 45.0.0 Tau (2026.12.08.23.26)
+		"8a0623402d2d4c2c6d363510ec295c80558cdb2b32e963f239c1af256f8fadcd", // 45.0.1 Tau (2026.12.09.13.55)
 	],
     // 2026.09.28.13.06 = Hotfix 44.0.2. Every version44 signature, the native-name seed, the Luau
     // dispatch body and all 14 bound stock modules were re-verified against it (2026-09-29).

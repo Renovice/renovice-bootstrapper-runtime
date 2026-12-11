@@ -17,6 +17,7 @@ enum class InitialiseResult
 
 using SafeRuntimeTick = void(*)(luau_State* state);
 using SafeRuntimeControlPoll = void(*)();
+using ReloadCommitCallback = void(*)();
 
 // Resolve the native U43 stack reservation and thread-GC publication contract
 // without installing addon hooks. OpenWF and the managed injector share this
@@ -42,6 +43,10 @@ void set_safe_runtime_tick(SafeRuntimeTick callback) noexcept;
 // Registers a Lua-free control poll. It may only latch requests such as F9;
 // actual script work still drains at the exact safe VM boundary above.
 void set_safe_runtime_control_poll(SafeRuntimeControlPoll callback) noexcept;
+// Registers an optional post-commit hook invoked only when an F9 reload
+// transaction validates and commits (used to reload OpenWF Metadata Patches
+// and Label Replacements alongside Lua scripts with zero gameplay-tick cost).
+void set_reload_commit_callback(ReloadCommitCallback callback) noexcept;
 InitialiseResult initialise();
 // Called once the source bootstrapper has populated the native SWIG registry.
 // Target observers must bind here, before the first natural target module load.

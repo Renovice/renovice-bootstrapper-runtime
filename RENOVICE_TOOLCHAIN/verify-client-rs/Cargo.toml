@@ -1,0 +1,16 @@
+[package]
+name = "verify-client-rs"
+version = "1.0.0"
+edition = "2021"
+description = "Pure-Rust offline Warframe client & WTSAPI32.dll proxy verifier for RENOVICE"
+
+[[bin]]
+name = "verify_client"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

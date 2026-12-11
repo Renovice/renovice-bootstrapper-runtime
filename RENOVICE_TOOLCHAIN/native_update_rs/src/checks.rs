@@ -772,7 +772,7 @@ impl<'a> Checker<'a> {
         }
         self.items.push(json!({
             "id": "verifier.undump", "kind": "verifier-row",
-            "feature": "Offline client certification (verify_client_44 undump row)",
+            "feature": "Offline client certification (verify_client undump row)",
             "scope": "verifier", "status": if ok { "unchanged" } else { "review" },
             "edit": "none", "strategy": "", "ref_rva": null, "new_rva": hex_opt(mapped.first().copied()),
             "evidence": [format!(
@@ -826,12 +826,12 @@ impl<'a> Checker<'a> {
             "scope": "verifier", "status": if ok { "unchanged" } else { "review" },
             "edit": "none", "strategy": "", "ref_rva": null, "new_rva": null,
             "evidence": [format!(
-                "matches={} displacement={:?} (verify_client_44.cpp pins 0x{:x}; the runtime reads it from code)",
+                "matches={} displacement={:?} (verify_client pins 0x{:x}; the runtime reads it from code)",
                 hits.len(),
                 value.map(|v| format!("0x{:x}", v)),
                 pin
             )],
-            "reason": if ok { "" } else { "verify_client_44.cpp profile-dir pin differs (runtime unaffected)" }
+            "reason": if ok { "" } else { "verify_client profile-dir pin differs (runtime unaffected)" }
         }));
     }
 }

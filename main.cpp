@@ -2599,6 +2599,22 @@ static void object_type_serialise_propery_text_detour(void* a1, GameString* str,
 }
 #endif
 
+static void reload_openwf_metadata_and_labels_on_f9()
+{
+#if LABEL_REPLACEMENTS
+	if (check_string_substitutions_hook.isCreated())
+	{
+		load_label_replacements();
+	}
+#endif
+#if METADATA_PATCHES && SOUP_BITS == 64
+	if (object_type_serialise_propery_text_hook.target)
+	{
+		load_metadata_patches();
+	}
+#endif
+}
+
 
 #if false
 static DetourHook ScriptMgr_startInstance_hook;
@@ -3415,6 +3431,8 @@ static SOUP_FORCEINLINE void create_all_hooks()
 				&drain_renovice_transactions_at_de_vm_return);
 			renovice::injection::set_safe_runtime_control_poll(
 				&poll_openwf_script_controls);
+			renovice::injection::set_reload_commit_callback(
+				&reload_openwf_metadata_and_labels_on_f9);
 			const auto injection_result = renovice::injection::initialise();
 			if (injection_result == renovice::injection::InitialiseResult::Failed)
 			{
