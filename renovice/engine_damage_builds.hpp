@@ -24,21 +24,124 @@
 
 namespace renovice::engine_damage {
 // Codec variants across builds:
-// - RolXorSar3    (U43/U44): rotl(stored, rotate) ^ (address >> 3) ^ key
-// - RorXorSar3    (U45 float): rotr(stored, rotate) ^ (address >> 3) ^ key
-// - RorAddSubSar4 (U45 int): rotr(stored, rotate) + (key - (address >> 4))
+//   Xor:    rot{l|r}(stored, rotate) ^ (address >> {3|4}) ^ key
+//   AddSub: rot{l|r}(stored, rotate) + (key - (address >> {3|4}))
+enum class MixOp : std::uint8_t {
+    Xor = 0,
+    Add = 1,
+    Sub = 2,
+};
+
+// Codec variants across builds:
+//   Linear: (rot{l|r}(stored, R) <addr_op> (address >> S)) <key_op> key
+//   Folded AddSub: rot{l|r}(stored, R) + (key - (address >> S)) == (rot{l|r}(stored, R) - (address >> S)) + key
 enum class CodecKind : std::uint8_t {
     RolXorSar3 = 0,
     RorXorSar3 = 1,
     RorAddSubSar4 = 2,
+    RolXorSar4 = 3,
+    RorXorSar4 = 4,
+    RolAddSubSar4 = 5,
+    RolAddSubSar3 = 6,
+    RorAddSubSar3 = 7,
+    RolXor = 8,
+    RorXor = 9,
+    RolAddSub = 10,
+    RorAddSub = 11,
+    RolSubXor = 12,
+    RorSubXor = 13,
+    RolAddXor = 14,
+    RorAddXor = 15,
+    RolXorAdd = 16,
+    RorXorAdd = 17,
+    RolXorSub = 18,
+    RorXorSub = 19,
+    RolAddAdd = 20,
+    RorAddAdd = 21,
+    RolSubSub = 22,
+    RorSubSub = 23,
+    RolAddSubLinear = 24,
+    RorAddSubLinear = 25,
 };
+
+inline constexpr bool codec_is_folded_addsub(CodecKind k) noexcept {
+    return k == CodecKind::RorAddSubSar4 || k == CodecKind::RolAddSubSar4
+        || k == CodecKind::RolAddSubSar3 || k == CodecKind::RorAddSubSar3
+        || k == CodecKind::RolAddSub || k == CodecKind::RorAddSub;
+}
+inline constexpr bool codec_is_ror(CodecKind k) noexcept {
+    return k == CodecKind::RorXorSar3 || k == CodecKind::RorAddSubSar4
+        || k == CodecKind::RorXorSar4 || k == CodecKind::RorAddSubSar3
+        || k == CodecKind::RorXor || k == CodecKind::RorAddSub
+        || k == CodecKind::RorSubXor || k == CodecKind::RorAddXor
+        || k == CodecKind::RorXorAdd || k == CodecKind::RorXorSub
+        || k == CodecKind::RorAddAdd || k == CodecKind::RorSubSub
+        || k == CodecKind::RorAddSubLinear;
+}
+inline constexpr MixOp codec_addr_op(CodecKind k) noexcept {
+    switch (k) {
+        case CodecKind::RorAddSubSar4:
+        case CodecKind::RolAddSubSar4:
+        case CodecKind::RolAddSubSar3:
+        case CodecKind::RorAddSubSar3:
+        case CodecKind::RolAddSub:
+        case CodecKind::RorAddSub:
+        case CodecKind::RolSubXor:
+        case CodecKind::RorSubXor:
+        case CodecKind::RolSubSub:
+        case CodecKind::RorSubSub:
+            return MixOp::Sub;
+        case CodecKind::RolAddXor:
+        case CodecKind::RorAddXor:
+        case CodecKind::RolAddAdd:
+        case CodecKind::RorAddAdd:
+        case CodecKind::RolAddSubLinear:
+        case CodecKind::RorAddSubLinear:
+            return MixOp::Add;
+        default:
+            return MixOp::Xor;
+    }
+}
+inline constexpr MixOp codec_key_op(CodecKind k) noexcept {
+    switch (k) {
+        case CodecKind::RorAddSubSar4:
+        case CodecKind::RolAddSubSar4:
+        case CodecKind::RolAddSubSar3:
+        case CodecKind::RorAddSubSar3:
+        case CodecKind::RolAddSub:
+        case CodecKind::RorAddSub:
+        case CodecKind::RolXorAdd:
+        case CodecKind::RorXorAdd:
+        case CodecKind::RolAddAdd:
+        case CodecKind::RorAddAdd:
+            return MixOp::Add;
+        case CodecKind::RolXorSub:
+        case CodecKind::RorXorSub:
+        case CodecKind::RolSubSub:
+        case CodecKind::RorSubSub:
+        case CodecKind::RolAddSubLinear:
+        case CodecKind::RorAddSubLinear:
+            return MixOp::Sub;
+        default:
+            return MixOp::Xor;
+    }
+}
+inline constexpr std::uint8_t codec_shift_default(CodecKind k) noexcept {
+    return (k == CodecKind::RolXorSar3 || k == CodecKind::RorXorSar3
+        || k == CodecKind::RolAddSubSar3 || k == CodecKind::RorAddSubSar3) ? 3 : 4;
+}
 
 struct FieldCodec {
     std::uint8_t rotate = 0;
     std::uint32_t key = 0;
     CodecKind kind = CodecKind::RolXorSar3;
+    std::uint8_t addr_shift = 0; // 0 = infer from kind (3 for *Sar3, 4 otherwise); >0 = explicit sar shift
     constexpr bool operator==(const FieldCodec&) const = default;
 };
+
+inline constexpr std::uint8_t codec_shift(FieldCodec c) noexcept {
+    return c.addr_shift != 0 ? c.addr_shift : codec_shift_default(c.kind);
+}
 
 struct Layout {
     std::uint32_t control_target = 0;          // DamageControl -> owning avatar pointer
@@ -66,7 +169,7 @@ struct BuildRegistration {
     Layout layout;
 };
 
-inline constexpr std::array<BuildRegistration, 10> registered_builds{{
+inline constexpr std::array<BuildRegistration, 11> registered_builds{{
     {
         "43 2026.08.19.11.06",
         {"cca46d604a498cd95f0d28e3e8f3eee8833f5d362666a8e5c820c535f7c2af93", ""},
@@ -299,6 +402,30 @@ inline constexpr std::array<BuildRegistration, 10> registered_builds{{
             0x20,
         },
     },
+    {
+        "45.0.2 2026.12.11.09.19",
+        {"02aafc1912cc877cb1ffc4402337cae785874f2cf8f0fb5db84e73279046f160",
+         "9f65d630e275315a6e3f4a91e94dcafac7d2e6ac24900816c6028b327d948976"},
+        {0x13efd10, 0x1fd030, 0xb6ab40},
+        0x1c47f0,
+        {4, 0x7575ca76, CodecKind::RolXorSar4},
+        {7, 0xfde354c5, CodecKind::RolAddSubSar4},
+        {
+            0x28,
+            0x350,
+            0x2d0,
+            0x340,
+            0x00,
+            0x70,
+            0x0c,
+            0x14,
+            0x20,
+            0x24,
+            0x30,
+            0x10,
+            0x20,
+        },
+    },
 }};
 
 inline const BuildRegistration* registration_for_digest(std::string_view digest) noexcept {
@@ -311,37 +438,67 @@ inline const BuildRegistration* registration_for_digest(std::string_view digest)
 
 inline constexpr std::size_t damage_fraction_count = 20;
 
-// Exact accessor instruction shapes:
-// - RolXorSar3 (24 bytes, U43/U44):
-//   add rcx, imm32 ; mov eax,[rcx] ; rol eax,R ; sar rcx,3 ; xor eax,ecx ; xor eax,KEY ; ret
-// - RorAddSubSar4 (26 bytes, U45):
-//   lea rdx,[rcx+imm32] ; mov ecx,KEY ; mov eax,[rdx] ; sar rdx,4 ; sub ecx,edx ; ror eax,R ; add eax,ecx ; ret
+// Exact accessor instruction shapes (handles any rotate 1..31 and addr_shift 1..31,
+// including 2-byte `d1 <op>` when rotate==1 and 3-byte `48 d1 <op>` when shift==1):
+// - Xor (up to 24 bytes):
+//   add rcx, imm32 ; mov eax,[rcx] ; rol/ror eax,R ; sar rcx,S ; xor eax,ecx ; xor eax,KEY ; ret
+// - AddSub (up to 26 bytes):
+//   lea rdx,[rcx+imm32] ; mov ecx,KEY ; mov eax,[rdx] ; sar rdx,S ; sub ecx,edx ; rol/ror eax,R ; add eax,ecx ; ret
 // The imm32 (field offset) is bytes 3..6 in both shapes.
-inline constexpr std::size_t integer_accessor_size_u43 = 24;
-inline constexpr std::size_t integer_accessor_size_u45 = 26;
-inline constexpr std::size_t integer_accessor_size = integer_accessor_size_u45;
+inline constexpr std::size_t integer_accessor_size_xor = 24;
+inline constexpr std::size_t integer_accessor_size_addsub = 26;
+inline constexpr std::size_t integer_accessor_size = integer_accessor_size_addsub;
+
 inline constexpr std::size_t integer_accessor_size_for(FieldCodec codec) noexcept {
-    return codec.kind == CodecKind::RorAddSubSar4 ? integer_accessor_size_u45 : integer_accessor_size_u43;
+    const std::size_t base = codec_is_folded_addsub(codec.kind) ? integer_accessor_size_addsub : integer_accessor_size_xor;
+    const std::size_t rot_adj = (codec.rotate == 1) ? 1 : 0;
+    const std::size_t sh_adj = (codec_shift(codec) == 1) ? 1 : 0;
+    return base - rot_adj - sh_adj;
 }
+
 inline constexpr std::array<std::uint8_t, integer_accessor_size> integer_accessor_bytes(
     FieldCodec codec, std::uint32_t field_offset) noexcept {
-    if (codec.kind == CodecKind::RorAddSubSar4) {
-        return {0x48, 0x8d, 0x91,
-            static_cast<std::uint8_t>(field_offset), static_cast<std::uint8_t>(field_offset >> 8),
-            static_cast<std::uint8_t>(field_offset >> 16), static_cast<std::uint8_t>(field_offset >> 24),
-            0xb9,
-            static_cast<std::uint8_t>(codec.key), static_cast<std::uint8_t>(codec.key >> 8),
-            static_cast<std::uint8_t>(codec.key >> 16), static_cast<std::uint8_t>(codec.key >> 24),
-            0x8b, 0x02, 0x48, 0xc1, 0xfa, 0x04, 0x2b, 0xca, 0xc1, 0xc8, codec.rotate, 0x03, 0xc1, 0xc3};
+    std::array<std::uint8_t, integer_accessor_size> out{};
+    for (auto& b : out) b = 0xcc;
+    std::size_t n = 0;
+    const auto push = [&](std::uint8_t v) { out[n++] = v; };
+    const auto push32 = [&](std::uint32_t v) {
+        push(static_cast<std::uint8_t>(v));
+        push(static_cast<std::uint8_t>(v >> 8));
+        push(static_cast<std::uint8_t>(v >> 16));
+        push(static_cast<std::uint8_t>(v >> 24));
+    };
+    const std::uint8_t rot_op = codec_is_ror(codec.kind) ? 0xc8 : 0xc0;
+    const std::uint8_t sh = codec_shift(codec);
+    if (codec_is_folded_addsub(codec.kind)) {
+        push(0x48); push(0x8d); push(0x91); push32(field_offset);
+        push(0xb9); push32(codec.key);
+        push(0x8b); push(0x02);
+        if (sh == 1) { push(0x48); push(0xd1); push(0xfa); }
+        else { push(0x48); push(0xc1); push(0xfa); push(sh); }
+        push(0x2b); push(0xca);
+        if (codec.rotate == 1) { push(0xd1); push(rot_op); }
+        else { push(0xc1); push(rot_op); push(codec.rotate); }
+        push(0x03); push(0xc1);
+        push(0xc3);
+    } else {
+        const std::uint8_t addr_op = (codec_addr_op(codec.kind) == MixOp::Add) ? 0x03
+            : (codec_addr_op(codec.kind) == MixOp::Sub) ? 0x2b : 0x33;
+        const std::uint8_t key_op = (codec_key_op(codec.kind) == MixOp::Add) ? 0x05
+            : (codec_key_op(codec.kind) == MixOp::Sub) ? 0x2d : 0x35;
+        push(0x48); push(0x81); push(0xc1); push32(field_offset);
+        push(0x8b); push(0x01);
+        if (codec.rotate == 1) { push(0xd1); push(rot_op); }
+        else { push(0xc1); push(rot_op); push(codec.rotate); }
+        if (sh == 1) { push(0x48); push(0xd1); push(0xf9); }
+        else { push(0x48); push(0xc1); push(0xf9); push(sh); }
+        push(addr_op); push(0xc1);
+        push(key_op); push32(codec.key);
+        push(0xc3);
     }
-    return {0x48, 0x81, 0xc1,
-        static_cast<std::uint8_t>(field_offset), static_cast<std::uint8_t>(field_offset >> 8),
-        static_cast<std::uint8_t>(field_offset >> 16), static_cast<std::uint8_t>(field_offset >> 24),
-        0x8b, 0x01, 0xc1, 0xc0, codec.rotate, 0x48, 0xc1, 0xf9, 0x03, 0x33, 0xc1, 0x35,
-        static_cast<std::uint8_t>(codec.key), static_cast<std::uint8_t>(codec.key >> 8),
-        static_cast<std::uint8_t>(codec.key >> 16), static_cast<std::uint8_t>(codec.key >> 24), 0xc3,
-        0xcc, 0xcc};
+    return out;
 }
+
 // Accessor match ignoring the field-offset immediate. Returns the offset on match.
 inline bool match_integer_accessor(const std::uint8_t* code, FieldCodec codec,
     std::uint32_t& field_offset) noexcept {
@@ -356,39 +513,105 @@ inline bool match_integer_accessor(const std::uint8_t* code, FieldCodec codec,
     return true;
 }
 
-// Exact prefix of the UpgradedValue evaluator (identical shape in 43, 44, and 45,
-// with rol ecx,R (c1 c1 R) in U43/U44 vs ror ecx,R (c1 c9 R) in U45):
+// Exact prefix of the UpgradedValue evaluator across all CodecKind, rotate (1..31), and addr_shift (1..31):
+// - Xor (up to 74 bytes):
 //   movzx r8d,byte[rcx+flags] ; mov rdx,rcx ; test r8b,OVR ; je +6 ; movss xmm0,[rcx+override] ; ret
 //   movss xmm1,[rcx+0x1c] ; test r8b,CACHED ; je +0x0c ; movss xmm0,[rcx+cached] ; addss xmm0,[rcx+add]
-//   jmp +0x1f ; lea rax,[rcx+enc] ; mov ecx,[rcx+enc] ; rol/ror ecx,R ; sar rax,3 ; xor ecx,eax ; xor ecx,KEY
+//   jmp +disp ; lea rax,[rcx+enc] ; mov ecx,[rcx+enc] ; rol/ror ecx,R ; sar rax,S ; xor ecx,eax ; xor ecx,KEY
 //   movd xmm0,ecx ; addss xmm0,[rdx+add]
-// Every displacement comes from the registered layout (disp8), every constant from the codec.
-inline constexpr std::size_t value_evaluator_size = 74;
-inline constexpr std::array<std::uint8_t, value_evaluator_size> value_evaluator_bytes(
-    FieldCodec codec, const Layout& l) noexcept {
+// - AddSub (up to 77 bytes):
+//   movzx r9d,byte[rcx+flags] ; mov r8,rcx ; test r9b,OVR ; je +6 ; movss xmm0,[rcx+override] ; ret
+//   movss xmm1,[rcx+0x1c] ; test r9b,CACHED ; je +0x0c ; movss xmm0,[rcx+cached] ; addss xmm0,[rcx+add]
+//   jmp +disp ; mov edx,[rcx+enc] ; add rcx,enc ; sar rcx,S ; mov eax,KEY ; sub eax,ecx ; rol/ror edx,R ; add edx,eax
+//   movd xmm0,edx ; addss xmm0,[r8+add]
+inline constexpr std::size_t value_evaluator_size_xor = 74;
+inline constexpr std::size_t value_evaluator_size_addsub = 77;
+inline constexpr std::size_t value_evaluator_size = value_evaluator_size_addsub;
+
+struct EvaluatorBytes {
+    std::array<std::uint8_t, 80> buf{};
+    std::size_t len = 0;
+    constexpr const std::uint8_t* data() const noexcept { return buf.data(); }
+    constexpr std::size_t size() const noexcept { return len; }
+};
+
+inline constexpr EvaluatorBytes value_evaluator_bytes(FieldCodec codec, const Layout& l) noexcept {
+    EvaluatorBytes out{};
     const auto b = [](std::uint32_t v) { return static_cast<std::uint8_t>(v); };
-    const std::uint8_t rot_op = codec.kind == CodecKind::RorXorSar3 ? 0xc9 : 0xc1;
-    return {0x44, 0x0f, 0xb6, 0x41, b(l.value_flags), 0x48, 0x8b, 0xd1,
-        0x41, 0xf6, 0xc0, l.value_override_flag, 0x74, 0x06,
-        0xf3, 0x0f, 0x10, 0x41, b(l.value_override), 0xc3,
-        0xf3, 0x0f, 0x10, 0x49, 0x1c,
-        0x41, 0xf6, 0xc0, l.value_cached_flag, 0x74, 0x0c,
-        0xf3, 0x0f, 0x10, 0x41, b(l.value_cached),
-        0xf3, 0x0f, 0x58, 0x41, b(l.value_addition),
-        0xeb, 0x1f,
-        0x48, 0x8d, 0x41, b(l.value_encoded),
-        0x8b, 0x49, b(l.value_encoded),
-        0xc1, rot_op, codec.rotate,
-        0x48, 0xc1, 0xf8, 0x03,
-        0x33, 0xc8,
-        0x81, 0xf1, b(codec.key), b(codec.key >> 8), b(codec.key >> 16), b(codec.key >> 24),
-        0x66, 0x0f, 0x6e, 0xc1,
-        0xf3, 0x0f, 0x58, 0x42, b(l.value_addition)};
+    const auto push = [&](std::uint8_t v) { out.buf[out.len++] = v; };
+    const auto push32 = [&](std::uint32_t v) {
+        push(b(v)); push(b(v >> 8)); push(b(v >> 16)); push(b(v >> 24));
+    };
+    const std::uint8_t sh = codec_shift(codec);
+    if (codec_is_folded_addsub(codec.kind)) {
+        const std::uint8_t rot_op = codec_is_ror(codec.kind) ? 0xca : 0xc2;
+        const std::uint8_t prefix[] = {
+            0x44, 0x0f, 0xb6, 0x49, b(l.value_flags), 0x4c, 0x8b, 0xc1,
+            0x41, 0xf6, 0xc1, l.value_override_flag, 0x74, 0x06,
+            0xf3, 0x0f, 0x10, 0x41, b(l.value_override), 0xc3,
+            0xf3, 0x0f, 0x10, 0x49, 0x1c,
+            0x41, 0xf6, 0xc1, l.value_cached_flag, 0x74, 0x0c,
+            0xf3, 0x0f, 0x10, 0x41, b(l.value_cached),
+            0xf3, 0x0f, 0x58, 0x41, b(l.value_addition),
+            0xeb, 0x00, // placeholder for short jmp displacement
+        };
+        for (auto v : prefix) push(v);
+        const std::size_t jmp_disp_idx = out.len - 1;
+        const std::size_t body_start = out.len;
+        push(0x8b); push(0x51); push(b(l.value_encoded));
+        push(0x48); push(0x83); push(0xc1); push(b(l.value_encoded));
+        if (sh == 1) { push(0x48); push(0xd1); push(0xf9); }
+        else { push(0x48); push(0xc1); push(0xf9); push(sh); }
+        push(0xb8); push32(codec.key);
+        push(0x2b); push(0xc1);
+        if (codec.rotate == 1) { push(0xd1); push(rot_op); }
+        else { push(0xc1); push(rot_op); push(codec.rotate); }
+        push(0x03); push(0xd0);
+        push(0x66); push(0x0f); push(0x6e); push(0xc2);
+        push(0xf3); push(0x41); push(0x0f); push(0x58); push(0x40); push(b(l.value_addition));
+        out.buf[jmp_disp_idx] = static_cast<std::uint8_t>(out.len - body_start);
+    } else {
+        const std::uint8_t rot_op = codec_is_ror(codec.kind) ? 0xc9 : 0xc1;
+        const std::uint8_t addr_op = (codec_addr_op(codec.kind) == MixOp::Add) ? 0x03
+            : (codec_addr_op(codec.kind) == MixOp::Sub) ? 0x2b : 0x33;
+        const std::uint8_t key_ext = (codec_key_op(codec.kind) == MixOp::Add) ? 0xc1
+            : (codec_key_op(codec.kind) == MixOp::Sub) ? 0xe9 : 0xf1;
+        const std::uint8_t prefix[] = {
+            0x44, 0x0f, 0xb6, 0x41, b(l.value_flags), 0x48, 0x8b, 0xd1,
+            0x41, 0xf6, 0xc0, l.value_override_flag, 0x74, 0x06,
+            0xf3, 0x0f, 0x10, 0x41, b(l.value_override), 0xc3,
+            0xf3, 0x0f, 0x10, 0x49, 0x1c,
+            0x41, 0xf6, 0xc0, l.value_cached_flag, 0x74, 0x0c,
+            0xf3, 0x0f, 0x10, 0x41, b(l.value_cached),
+            0xf3, 0x0f, 0x58, 0x41, b(l.value_addition),
+            0xeb, 0x00, // placeholder for short jmp displacement
+        };
+        for (auto v : prefix) push(v);
+        const std::size_t jmp_disp_idx = out.len - 1;
+        const std::size_t body_start = out.len;
+        push(0x48); push(0x8d); push(0x41); push(b(l.value_encoded));
+        push(0x8b); push(0x49); push(b(l.value_encoded));
+        if (codec.rotate == 1) { push(0xd1); push(rot_op); }
+        else { push(0xc1); push(rot_op); push(codec.rotate); }
+        if (sh == 1) { push(0x48); push(0xd1); push(0xf8); }
+        else { push(0x48); push(0xc1); push(0xf8); push(sh); }
+        push(addr_op); push(0xc8);
+        push(0x81); push(key_ext); push32(codec.key);
+        push(0x66); push(0x0f); push(0x6e); push(0xc1);
+        push(0xf3); push(0x0f); push(0x58); push(0x42); push(b(l.value_addition));
+        out.buf[jmp_disp_idx] = static_cast<std::uint8_t>(out.len - body_start);
+    }
+    return out;
 }
+
+inline constexpr std::size_t value_evaluator_size_for(FieldCodec codec) noexcept {
+    return value_evaluator_bytes(codec, Layout{}).size();
+}
+
 inline bool value_evaluator_matches(const std::uint8_t* code, FieldCodec codec, const Layout& layout) noexcept {
     const auto expected = value_evaluator_bytes(codec, layout);
-    for (std::size_t i = 0; i < value_evaluator_size; ++i)
-        if (code[i] != expected[i]) return false;
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        if (code[i] != expected.buf[i]) return false;
     return true;
 }
 // Number of exact integer accessors for `codec` in [image, image+size) (capped at `limit`).
@@ -397,8 +620,8 @@ inline std::size_t count_integer_accessors(const std::uint8_t* image, std::size_
     std::size_t count = 0;
     std::uint32_t ignored = 0;
     const auto len = integer_accessor_size_for(codec);
-    const std::uint8_t b1 = codec.kind == CodecKind::RorAddSubSar4 ? 0x8d : 0x81;
-    const std::uint8_t b2 = codec.kind == CodecKind::RorAddSubSar4 ? 0x91 : 0xc1;
+    const std::uint8_t b1 = codec_is_folded_addsub(codec.kind) ? 0x8d : 0x81;
+    const std::uint8_t b2 = codec_is_folded_addsub(codec.kind) ? 0x91 : 0xc1;
     for (std::size_t i = 0; i + len <= size && count < limit; ++i)
         if (image[i] == 0x48 && image[i + 1] == b1 && image[i + 2] == b2
             && match_integer_accessor(image + i, codec, ignored)) ++count;
@@ -416,7 +639,8 @@ inline CodecAdmission admit_codec(const BuildRegistration& build, const std::uin
     CodecAdmission admission;
     if (count_integer_accessors(image, size, build.integer_codec, 1) == 0)
         admission.pool_reason = "integer-codec-not-present-in-image";
-    if (build.value_evaluator_rva + value_evaluator_size > size
+    const auto eval_len = value_evaluator_size_for(build.float_codec);
+    if (build.value_evaluator_rva + eval_len > size
         || !value_evaluator_matches(image + build.value_evaluator_rva, build.float_codec, build.layout))
         admission.raw_reason = "value-evaluator-codec-mismatch";
     return admission;

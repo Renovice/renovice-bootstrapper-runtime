@@ -249,6 +249,7 @@ pub fn census_rows(repo: &Path, game_version: u32) -> Result<Vec<SignatureRow>, 
 enum Tok {
     Str(String),
     Int(u64),
+    Ident(String),
 }
 
 fn tokenize_table(text: &str, anchor: &str) -> Result<Vec<Tok>, String> {
@@ -264,7 +265,7 @@ fn tokenize_table(text: &str, anchor: &str) -> Result<Vec<Tok>, String> {
     let body1 = re_concat.replace_all(body_raw, "");
     let re_comment = Regex::new(r"//[^\n]*").unwrap();
     let body = re_comment.replace_all(&body1, "");
-    let re_tok = Regex::new(r#""((?:[^"\\]|\\.)*)"|(0x[0-9a-fA-F]+|\b\d+\b)"#).unwrap();
+    let re_tok = Regex::new(r#""((?:[^"\\]|\\.)*)"|(0x[0-9a-fA-F]+|\b\d+\b)|CodecKind::([A-Za-z0-9_]+)"#).unwrap();
     let mut out = Vec::new();
     for cap in re_tok.captures_iter(&body) {
         if let Some(s) = cap.get(1) {
@@ -277,6 +278,8 @@ fn tokenize_table(text: &str, anchor: &str) -> Result<Vec<Tok>, String> {
                 ns.parse::<u64>().unwrap_or(0)
             };
             out.push(Tok::Int(v));
+        } else if let Some(id) = cap.get(3) {
+            out.push(Tok::Ident(id.as_str().to_string()));
         }
     }
     Ok(out)
@@ -286,6 +289,40 @@ fn tokenize_table(text: &str, anchor: &str) -> Result<Vec<Tok>, String> {
 pub struct Codec {
     pub rotate: u32,
     pub key: u32,
+    pub op_dir: String,
+    pub shift: u8,
+}
+
+fn parse_codec_kind(tok: &str) -> Result<(String, Option<u8>), String> {
+    if let Some(base) = tok.strip_suffix("Sar3") {
+        Ok((base.to_string(), Some(3)))
+    } else if let Some(base) = tok.strip_suffix("Sar4") {
+        Ok((base.to_string(), Some(4)))
+    } else if matches!(
+        tok,
+        "RolXor"
+            | "RorXor"
+            | "RolAddSub"
+            | "RorAddSub"
+            | "RolSubXor"
+            | "RorSubXor"
+            | "RolAddXor"
+            | "RorAddXor"
+            | "RolXorAdd"
+            | "RorXorAdd"
+            | "RolXorSub"
+            | "RorXorSub"
+            | "RolAddAdd"
+            | "RorAddAdd"
+            | "RolSubSub"
+            | "RorSubSub"
+            | "RolAddSubLinear"
+            | "RorAddSubLinear"
+    ) {
+        Ok((tok.to_string(), None))
+    } else {
+        Err(format!("unknown CodecKind::{tok}"))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -303,54 +340,69 @@ pub fn parse_engine_damage_builds(text: &str) -> Result<Vec<EngineDamageReg>, St
     let t = tokenize_table(text, "registered_builds{{")?;
     let mut builds = Vec::new();
     let mut i = 0;
+    let next_int = |t: &[Tok], i: &mut usize, ctx: &str| -> Result<u64, String> {
+        match t.get(*i) {
+            Some(Tok::Int(v)) => {
+                *i += 1;
+                Ok(*v)
+            }
+            other => Err(format!("engine_damage_builds: {}: expected int, got {:?}", ctx, other)),
+        }
+    };
+    let parse_codec = |t: &[Tok], i: &mut usize, ctx: &str| -> Result<Codec, String> {
+        let rotate = next_int(t, i, ctx)? as u32;
+        let key = next_int(t, i, ctx)? as u32;
+        let (op_dir, shift) = if let Some(Tok::Ident(k)) = t.get(*i) {
+            *i += 1;
+            let (base, sh_opt) = parse_codec_kind(k)?;
+            let sh = match sh_opt {
+                Some(s) => s,
+                None => next_int(t, i, ctx)? as u8,
+            };
+            (base, sh)
+        } else {
+            ("RolXor".to_string(), 3)
+        };
+        Ok(Codec {
+            rotate,
+            key,
+            op_dir,
+            shift,
+        })
+    };
     while i < t.len() {
-        let label = match &t[i] {
-            Tok::Str(s) => s.clone(),
+        let label = match t.get(i) {
+            Some(Tok::Str(s)) => s.clone(),
             _ => return Err("expected label string in engine_damage_builds".to_string()),
         };
-        let d1 = match &t[i + 1] {
-            Tok::Str(s) => s.clone(),
+        let d1 = match t.get(i + 1) {
+            Some(Tok::Str(s)) => s.clone(),
             _ => String::new(),
         };
-        let d2 = match &t[i + 2] {
-            Tok::Str(s) => s.clone(),
+        let d2 = match t.get(i + 2) {
+            Some(Tok::Str(s)) => s.clone(),
             _ => String::new(),
         };
         i += 3;
-        let mut nums = Vec::new();
-        while i < t.len() {
-            if let Tok::Int(v) = t[i] {
-                nums.push(v);
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        if nums.len() != 21 {
-            return Err(format!(
-                "engine_damage_builds: {}: expected 21 numbers, found {}",
-                label,
-                nums.len()
-            ));
-        }
+        let h0 = next_int(&t, &mut i, &label)? as usize;
+        let h1 = next_int(&t, &mut i, &label)? as usize;
+        let h2 = next_int(&t, &mut i, &label)? as usize;
+        let evaluator = next_int(&t, &mut i, &label)? as usize;
+        let integer_codec = parse_codec(&t, &mut i, &label)?;
+        let float_codec = parse_codec(&t, &mut i, &label)?;
         let mut layout = BTreeMap::new();
-        for (k, &v) in ED_LAYOUT.iter().zip(&nums[8..21]) {
-            layout.insert((*k).to_string(), v as usize);
+        for &k in &ED_LAYOUT {
+            let v = next_int(&t, &mut i, &label)? as usize;
+            layout.insert(k.to_string(), v);
         }
         let digests = [d1, d2].into_iter().filter(|s| !s.is_empty()).collect();
         builds.push(EngineDamageReg {
             label,
             digests,
-            handlers: [nums[0] as usize, nums[1] as usize, nums[2] as usize],
-            evaluator: nums[3] as usize,
-            integer_codec: Codec {
-                rotate: nums[4] as u32,
-                key: nums[5] as u32,
-            },
-            float_codec: Codec {
-                rotate: nums[6] as u32,
-                key: nums[7] as u32,
-            },
+            handlers: [h0, h1, h2],
+            evaluator,
+            integer_codec,
+            float_codec,
             layout,
         });
     }

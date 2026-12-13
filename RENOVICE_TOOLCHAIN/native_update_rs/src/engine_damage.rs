@@ -8,23 +8,143 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 const DAMAGECONTROL_HANDLER0_SLOT: usize = 0xF8;
 
 struct Accessor {
+    op_dir: String,
+    shift: u8,
     rotate: u32,
     key: u32,
 }
 
 fn find_accessors(img: &Image) -> HashMap<usize, Accessor> {
-    // 48 81 c1 ?? ?? ?? ?? 8b 01 c1 c0 ?? 48 c1 f9 03 33 c1 35 ?? ?? ?? ?? c3
-    let pat: Vec<Option<u8>> = vec![
-        Some(0x48), Some(0x81), Some(0xC1), None, None, None, None,
-        Some(0x8B), Some(0x01), Some(0xC1), Some(0xC0), None,
-        Some(0x48), Some(0xC1), Some(0xF9), Some(0x03), Some(0x33), Some(0xC1), Some(0x35),
-        None, None, None, None, Some(0xC3),
-    ];
     let mut found = HashMap::new();
-    for pos in scan_bytes(&img.mem, &pat, None, img.text.0, img.text.1) {
-        let rotate = img.mem[pos + 11] as u32;
-        let key = img.u32(pos + 19);
-        found.insert(pos, Accessor { rotate, key });
+    let mem = &img.mem;
+    let hi = img.text.1;
+
+    // Shape 1 (Xor, 22..24 bytes):
+    //   48 81 c1 <off32> 8b 01 (d1|c1 <rot>) (c0|c8) 48 (d1|c1 <sh>) f9 33 c1 35 <key32> c3
+    let pat_xor_anchor: Vec<Option<u8>> = vec![Some(0x48), Some(0x81), Some(0xC1)];
+    for pos in scan_bytes(mem, &pat_xor_anchor, None, img.text.0, hi) {
+        if pos + 22 > hi || mem[pos + 7] != 0x8B || mem[pos + 8] != 0x01 {
+            continue;
+        }
+        let mut cur = pos + 9;
+        let (dir, rotate) = if mem[cur] == 0xD1 && matches!(mem[cur + 1], 0xC0 | 0xC8) {
+            let d = if mem[cur + 1] == 0xC8 { "Ror" } else { "Rol" };
+            cur += 2;
+            (d, 1u32)
+        } else if mem[cur] == 0xC1 && matches!(mem[cur + 1], 0xC0 | 0xC8) {
+            let d = if mem[cur + 1] == 0xC8 { "Ror" } else { "Rol" };
+            let r = mem[cur + 2] as u32;
+            cur += 3;
+            (d, r)
+        } else {
+            continue;
+        };
+        if cur + 11 > hi || mem[cur] != 0x48 {
+            continue;
+        }
+        let shift = if mem[cur + 1] == 0xD1 && mem[cur + 2] == 0xF9 {
+            cur += 3;
+            1u8
+        } else if mem[cur + 1] == 0xC1 && mem[cur + 2] == 0xF9 {
+            let s = mem[cur + 3];
+            cur += 4;
+            s
+        } else {
+            continue;
+        };
+        if shift == 0 || shift > 31 || cur + 8 > hi {
+            continue;
+        }
+        let addr_op = match (mem[cur], mem[cur + 1]) {
+            (0x33, 0xC1) => "Xor",
+            (0x03, 0xC1) => "Add",
+            (0x2B, 0xC1) => "Sub",
+            _ => continue,
+        };
+        let key_op = match mem[cur + 2] {
+            0x35 => "Xor",
+            0x05 => "Add",
+            0x2D => "Sub",
+            _ => continue,
+        };
+        if mem[cur + 7] == 0xC3 {
+            let key = img.u32(cur + 3);
+            let op_name = match (addr_op, key_op) {
+                ("Xor", "Xor") => "Xor",
+                ("Sub", "Xor") => "SubXor",
+                ("Add", "Xor") => "AddXor",
+                ("Xor", "Add") => "XorAdd",
+                ("Xor", "Sub") => "XorSub",
+                ("Add", "Add") => "AddAdd",
+                ("Sub", "Sub") => "SubSub",
+                ("Add", "Sub") => "AddSubLinear",
+                ("Sub", "Add") => "AddSub",
+                _ => continue,
+            };
+            found.insert(
+                pos,
+                Accessor {
+                    op_dir: format!("{}{}", dir, op_name),
+                    shift,
+                    rotate,
+                    key,
+                },
+            );
+        }
+    }
+
+    // Shape 2 (AddSub, 24..26 bytes):
+    //   48 8d 91 <off32> b9 <key32> 8b 02 48 (d1|c1 <sh>) fa 2b ca (d1|c1 <rot>) (c0|c8) 03 c1 c3
+    let pat_addsub_anchor: Vec<Option<u8>> = vec![Some(0x48), Some(0x8D), Some(0x91)];
+    for pos in scan_bytes(mem, &pat_addsub_anchor, None, img.text.0, hi) {
+        if pos + 24 > hi || mem[pos + 7] != 0xB9 || mem[pos + 12] != 0x8B || mem[pos + 13] != 0x02 {
+            continue;
+        }
+        let key = img.u32(pos + 8);
+        let mut cur = pos + 14;
+        if mem[cur] != 0x48 {
+            continue;
+        }
+        let shift = if mem[cur + 1] == 0xD1 && mem[cur + 2] == 0xFA {
+            cur += 3;
+            1u8
+        } else if mem[cur + 1] == 0xC1 && mem[cur + 2] == 0xFA {
+            let s = mem[cur + 3];
+            cur += 4;
+            s
+        } else {
+            continue;
+        };
+        if shift == 0 || shift > 31 || cur + 7 > hi {
+            continue;
+        }
+        if mem[cur] != 0x2B || mem[cur + 1] != 0xCA {
+            continue;
+        }
+        cur += 2;
+        let (dir, rotate) = if mem[cur] == 0xD1 && matches!(mem[cur + 1], 0xC0 | 0xC8) {
+            let d = if mem[cur + 1] == 0xC8 { "Ror" } else { "Rol" };
+            cur += 2;
+            (d, 1u32)
+        } else if mem[cur] == 0xC1 && matches!(mem[cur + 1], 0xC0 | 0xC8) {
+            let d = if mem[cur + 1] == 0xC8 { "Ror" } else { "Rol" };
+            let r = mem[cur + 2] as u32;
+            cur += 3;
+            (d, r)
+        } else {
+            continue;
+        };
+        if cur + 3 <= hi && mem[cur] == 0x03 && mem[cur + 1] == 0xC1 && mem[cur + 2] == 0xC3 {
+            found.insert(
+                pos,
+                Accessor {
+                    op_dir: format!("{}AddSub", dir),
+                    shift,
+                    rotate,
+                    key,
+                },
+            );
+        }
     }
     found
 }
@@ -58,7 +178,7 @@ fn binding_slots(img: &Image, name: &str, seed: u32) -> (Vec<usize>, Vec<usize>)
             }
         }
     }
-    let re_call = Regex::new(r"^qword ptr \[rdx\+0x([0-9a-f]+)\]$").unwrap();
+    let re_call = Regex::new(r"^(?:qword ptr )?\[rdx\+0x([0-9a-f]+)\]$").unwrap();
     let mut slots = BTreeSet::new();
     for &func in &functions {
         for ins in img.decode(func, 0x120) {
@@ -89,30 +209,43 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
         .map(|i| (i.rva, i.mnemonic.clone(), i.op_str.replace(" + ", "+")))
         .collect();
 
-    let mut roles = BTreeSet::new();
-    for (_, mn, op) in text.iter().take(24) {
-        if mn == "mov" && (op == "r12, rcx" || op == "r14, rdx") {
-            roles.insert(op.as_str());
+    // Dynamically detect which callee-saved register holds rcx (control) and rdx (packet).
+    let mut ctrl_reg: Option<String> = None;
+    let mut pkt_reg: Option<String> = None;
+    for (_, mn, op) in text.iter().take(32) {
+        if mn == "mov" {
+            if let Some(lhs) = op.strip_suffix(", rcx") {
+                if ctrl_reg.is_none() && matches!(lhs, "rbx" | "rsi" | "rdi" | "rbp" | "r12" | "r13" | "r14" | "r15") {
+                    ctrl_reg = Some(lhs.to_string());
+                }
+            } else if let Some(lhs) = op.strip_suffix(", rdx") {
+                if pkt_reg.is_none() && matches!(lhs, "rbx" | "rsi" | "rdi" | "rbp" | "r12" | "r13" | "r14" | "r15") {
+                    pkt_reg = Some(lhs.to_string());
+                }
+            }
         }
     }
-    if roles.len() != 2 {
+    if ctrl_reg.is_none() || pkt_reg.is_none() {
         fail.push(format!(
-            "handler0 0x{:x}: register roles {:?} (expected r12=control, r14=packet)",
-            handler0, roles
+            "handler0 0x{:x}: could not detect control/packet registers (ctrl={:?}, pkt={:?})",
+            handler0, ctrl_reg, pkt_reg
         ));
+        return (None, ev, fail);
     }
+    let ctrl_r = ctrl_reg.unwrap();
+    let pkt_r = pkt_reg.unwrap();
 
-    let re_target = Regex::new(r"^rcx, qword ptr \[r12\+0x([0-9a-f]+)\]$").unwrap();
-    let re_lea = Regex::new(r"^rcx, \[r14\+0x([0-9a-f]+)\]$").unwrap();
-    let re_movups = Regex::new(r"^xmm\d+, xmmword ptr \[r14(?:\+0x([0-9a-f]+))?\]$").unwrap();
+    let re_target = Regex::new(&format!(r"^rcx, (?:qword ptr )?\[{}\+0x([0-9a-f]+)\]$", ctrl_r)).unwrap();
+    let re_lea = Regex::new(&format!(r"^rcx, \[{}\+0x([0-9a-f]+)\]$", pkt_r)).unwrap();
+    let re_movups = Regex::new(&format!(r"^xmm\d+, (?:xmmword ptr )?\[{}(?:\+0x([0-9a-f]+))?\]$", pkt_r)).unwrap();
 
     let mut targets = BTreeSet::new();
     for k in 0..text.len().saturating_sub(2) {
         if text[k].1 == "mov" {
             if let Some(cap) = re_target.captures(&text[k].2) {
-                let has_vcall = text[k + 1..text.len().min(k + 3)]
+                let has_vcall = text[k + 1..text.len().min(k + 4)]
                     .iter()
-                    .any(|t| t.1 == "call" && t.2.starts_with("qword ptr [rax+"));
+                    .any(|t| t.1 == "call" && (t.2.starts_with("qword ptr [rax+") || t.2.starts_with("[rax+")));
                 if has_vcall {
                     if let Ok(v) = usize::from_str_radix(&cap[1], 16) {
                         targets.insert(v);
@@ -194,19 +327,59 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
         .collect::<Vec<_>>()
         .join(" | ");
 
-    let re_eval = Regex::new(
-        r"^movzx r8d, byte ptr \[rcx\+0x([0-9a-f]+)\] \| mov rdx, rcx \| test r8b, (?:0x)?([0-9a-f]+) \| je [^|]+ \| movss xmm0, dword ptr \[rcx\+0x([0-9a-f]+)\] \| ret \| movss xmm1, dword ptr \[rcx\+0x1c\] \| test r8b, (?:0x)?([0-9a-f]+) \| je [^|]+ \| movss xmm0, dword ptr \[rcx\+0x([0-9a-f]+)\] \| addss xmm0, dword ptr \[rcx\+0x([0-9a-f]+)\] \| jmp [^|]+ \| lea rax, \[rcx\+0x([0-9a-f]+)\] \| mov ecx, dword ptr \[rcx\+0x([0-9a-f]+)\] \| rol ecx, (?:0x)?([0-9a-f]+) \| sar rax, (?:0x)?3 \| xor ecx, eax \| xor ecx, (?:0x)?([0-9a-f]+) \| movd xmm0, ecx \| addss xmm0, dword ptr \[rdx\+0x([0-9a-f]+)\]",
-    )
-    .unwrap();
+    let re_eval_linear = Regex::new(
+        r"^movzx r\d+d, (?:byte ptr )?\[rcx\+0x([0-9a-f]+)\] \| mov r\w+, rcx \| test r\d+b, (?:0x)?([0-9a-f]+) \| je [^|]+ \| movss xmm0, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| ret \| movss xmm1, (?:dword ptr )?\[rcx\+0x1c\] \| test r\d+b, (?:0x)?([0-9a-f]+) \| je [^|]+ \| movss xmm0, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| addss xmm0, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| jmp [^|]+ \| lea r\w+, \[rcx\+0x([0-9a-f]+)\] \| mov e\w+, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| (rol|ror) e\w+, (?:0x)?([0-9a-f]+) \| sar r\w+, (?:0x)?([0-9a-f]+) \| (xor|add|sub) e\w+, e\w+ \| (xor|add|sub) e\w+, (?:0x)?([0-9a-f]+) \| movd xmm0, e\w+ \| addss xmm0, (?:dword ptr )?\[r\w+\+0x([0-9a-f]+)\]",
+    ).unwrap();
+    let re_eval_addsub = Regex::new(
+        r"^movzx r\d+d, (?:byte ptr )?\[rcx\+0x([0-9a-f]+)\] \| mov r\w+, rcx \| test r\d+b, (?:0x)?([0-9a-f]+) \| je [^|]+ \| movss xmm0, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| ret \| movss xmm1, (?:dword ptr )?\[rcx\+0x1c\] \| test r\d+b, (?:0x)?([0-9a-f]+) \| je [^|]+ \| movss xmm0, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| addss xmm0, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| jmp [^|]+ \| mov e\w+, (?:dword ptr )?\[rcx\+0x([0-9a-f]+)\] \| add rcx, (?:0x)?([0-9a-f]+) \| sar rcx, (?:0x)?([0-9a-f]+) \| mov e\w+, (?:0x)?([0-9a-f]+) \| (sub|add) e\w+, e\w+ \| (rol|ror) e\w+, (?:0x)?([0-9a-f]+) \| (add|sub) e\w+, e\w+ \| movd xmm0, e\w+ \| addss xmm0, (?:dword ptr )?\[r\w+\+0x([0-9a-f]+)\]",
+    ).unwrap();
 
-    let Some(m) = re_eval.captures(&joined) else {
-        fail.push(format!("evaluator 0x{:x}: shape not recognized", evaluator));
+    let (v, float_op_dir, float_shift) = if let Some(m) = re_eval_linear.captures(&joined) {
+        let mut arr = [0u32; 11];
+        let map_idx = [1usize, 2, 3, 4, 5, 6, 7, 8, 10, 14, 15];
+        for (dst, &src) in map_idx.iter().enumerate() {
+            arr[dst] = u32::from_str_radix(&m[src], 16).unwrap_or(0);
+        }
+        let dir = if &m[9] == "ror" { "Ror" } else { "Rol" };
+        let sh = u8::from_str_radix(&m[11], 16).unwrap_or(0);
+        let op_name = match (&m[12], &m[13]) {
+            ("xor", "xor") => "Xor",
+            ("sub", "xor") => "SubXor",
+            ("add", "xor") => "AddXor",
+            ("xor", "add") => "XorAdd",
+            ("xor", "sub") => "XorSub",
+            ("add", "add") => "AddAdd",
+            ("sub", "sub") => "SubSub",
+            ("add", "sub") => "AddSubLinear",
+            _ => {
+                fail.push(format!("evaluator 0x{:x}: unsupported linear ops ({}/{})", evaluator, &m[12], &m[13]));
+                return (None, ev, fail);
+            }
+        };
+        (arr, format!("{}{}", dir, op_name), sh)
+    } else if let Some(m) = re_eval_addsub.captures(&joined) {
+        if &m[11] != "sub" || &m[14] != "add" {
+            fail.push(format!(
+                "evaluator 0x{:x}: unsupported arithmetic ops ({}/{}) in {}",
+                evaluator, &m[11], &m[14], joined
+            ));
+            return (None, ev, fail);
+        }
+        let mut arr = [0u32; 11];
+        let map_idx = [1usize, 2, 3, 4, 5, 6, 7, 8, 13, 10, 15];
+        for (dst, &src) in map_idx.iter().enumerate() {
+            arr[dst] = u32::from_str_radix(&m[src], 16).unwrap_or(0);
+        }
+        let dir = if &m[12] == "ror" { "Ror" } else { "Rol" };
+        let sh = u8::from_str_radix(&m[9], 16).unwrap_or(0);
+        (arr, format!("{}AddSub", dir), sh)
+    } else {
+        fail.push(format!("evaluator 0x{:x}: shape not recognized: {}", evaluator, joined));
         return (None, ev, fail);
     };
-    let mut v = [0u32; 11];
-    for idx in 0..11 {
-        let s = &m[idx + 1];
-        v[idx] = u32::from_str_radix(s, 16).unwrap_or(0);
+    if float_shift == 0 || float_shift > 31 {
+        fail.push(format!("evaluator 0x{:x}: invalid sar shift {}", evaluator, float_shift));
+        return (None, ev, fail);
     }
     if v[5] != v[10] || v[6] != v[7] {
         fail.push("evaluator: addition/encoded offsets inconsistent".to_string());
@@ -227,10 +400,12 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
     let float_codec = Codec {
         rotate: v[8],
         key: v[9],
+        op_dir: float_op_dir.clone(),
+        shift: float_shift,
     };
     ev.push(format!(
-        "evaluator: float codec rol{}/0x{:08x}, flags +0x{:x} override 0x{:x}->+0x{:x} cached 0x{:x}->+0x{:x} encoded +0x{:x} addition +0x{:x}",
-        v[8], v[9], v[0], v[1], v[2], v[3], v[4], v[6], v[5]
+        "evaluator: float codec {}Sar{}({}/0x{:08x}), flags +0x{:x} override 0x{:x}->+0x{:x} cached 0x{:x}->+0x{:x} encoded +0x{:x} addition +0x{:x}",
+        float_op_dir, float_shift, v[8], v[9], v[0], v[1], v[2], v[3], v[4], v[6], v[5]
     ));
 
     for (method, fieldname) in [
@@ -292,36 +467,52 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
         return (None, ev, fail);
     }
 
-    let mut codecs: HashMap<Option<(u32, u32)>, usize> = HashMap::new();
+    let mut codecs: HashMap<Option<(String, u8, u32, u32)>, usize> = HashMap::new();
     for fieldname in ["control_shield_slot", "control_overguard_slot"] {
         let slot = layout[fieldname];
         for &t in &tables {
-            let entry = by_va.get(&img.q(t + slot)).map(|a| (a.rotate, a.key));
+            let entry = by_va
+                .get(&img.q(t + slot))
+                .map(|a| (a.op_dir.clone(), a.shift, a.rotate, a.key));
             *codecs.entry(entry).or_insert(0) += 1;
         }
     }
     if codecs.contains_key(&None) || codecs.len() != 1 {
+        let sample_slot = layout["control_shield_slot"];
+        let sample_va = img.q(tables[0] + sample_slot);
+        let sample_rva = sample_va.saturating_sub(img.base) as usize;
+        let sample_dis = img
+            .decode(sample_rva, 0x30)
+            .iter()
+            .map(|i| format!("{} {}", i.mnemonic, i.op_str.replace(" + ", "+")))
+            .collect::<Vec<_>>()
+            .join(" | ");
         fail.push(format!(
-            "shield/Overguard accessor codecs across {} DamageControl vtables: {:?} (expected one codec)",
+            "shield/Overguard accessor codecs across {} DamageControl vtables: {:?} (sample shield accessor 0x{:x}: {})",
             tables.len(),
-            codecs
+            codecs,
+            sample_rva,
+            sample_dis
         ));
         return (None, ev, fail);
     }
-    let (rotate, key) = codecs.keys().next().unwrap().unwrap();
+    let (int_op_dir, int_shift, rotate, key) = codecs.keys().next().unwrap().clone().unwrap();
 
     let health_slot = layout["target_health_slot"];
-    let mut health: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut health: HashMap<(String, u8, u32, u32), usize> = HashMap::new();
     let mut rva = lo;
     while rva + 8 <= hi {
         if let Some(info) = by_va.get(&img.q(rva)) {
             if rva - vtable_run_start(img, rva, lo) == health_slot {
-                *health.entry((info.rotate, info.key)).or_insert(0) += 1;
+                *health
+                    .entry((info.op_dir.clone(), info.shift, info.rotate, info.key))
+                    .or_insert(0) += 1;
             }
         }
         rva += 8;
     }
-    if health.len() != 1 || !health.contains_key(&(rotate, key)) {
+    let int_tuple = (int_op_dir.clone(), int_shift, rotate, key);
+    if health.len() != 1 || !health.contains_key(&int_tuple) {
         fail.push(format!(
             "health-slot accessors {:?} not all on the shield/Overguard codec",
             health
@@ -331,8 +522,10 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
 
     let total_health: usize = health.values().sum();
     ev.push(format!(
-        "{} DamageControl vtables, shield/Overguard accessors rol{}/0x{:08x}; {} vtables with an accessor at health +0x{:x}",
+        "{} DamageControl vtables, shield/Overguard accessors {}Sar{}({}/0x{:08x}); {} vtables with an accessor at health +0x{:x}",
         tables.len(),
+        int_op_dir,
+        int_shift,
         rotate,
         key,
         total_health,
@@ -344,11 +537,26 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
         digests: Vec::new(),
         handlers,
         evaluator,
-        integer_codec: Codec { rotate, key },
+        integer_codec: Codec {
+            rotate,
+            key,
+            op_dir: int_op_dir,
+            shift: int_shift,
+        },
         float_codec,
         layout,
     };
     (Some(reg), ev, Vec::new())
+}
+
+fn format_codec_cpp(c: &Codec) -> String {
+    if matches!(c.op_dir.as_str(), "RolXor" | "RorXor" | "RolAddSub" | "RorAddSub")
+        && (c.shift == 3 || c.shift == 4)
+    {
+        format!("{{{}, 0x{:08x}, CodecKind::{}Sar{}}},", c.rotate, c.key, c.op_dir, c.shift)
+    } else {
+        format!("{{{}, 0x{:08x}, CodecKind::{}, {}}},", c.rotate, c.key, c.op_dir, c.shift)
+    }
 }
 
 pub fn compare(prev: &EngineDamageReg, new: &EngineDamageReg) -> Vec<String> {
@@ -368,14 +576,28 @@ pub fn compare(prev: &EngineDamageReg, new: &EngineDamageReg) -> Vec<String> {
     }
     if prev.integer_codec != new.integer_codec {
         out.push(format!(
-            "integer_codec rol{}/0x{:08x} -> rol{}/0x{:08x}",
-            prev.integer_codec.rotate, prev.integer_codec.key, new.integer_codec.rotate, new.integer_codec.key
+            "integer_codec {}Sar{}({}/0x{:08x}) -> {}Sar{}({}/0x{:08x})",
+            prev.integer_codec.op_dir,
+            prev.integer_codec.shift,
+            prev.integer_codec.rotate,
+            prev.integer_codec.key,
+            new.integer_codec.op_dir,
+            new.integer_codec.shift,
+            new.integer_codec.rotate,
+            new.integer_codec.key
         ));
     }
     if prev.float_codec != new.float_codec {
         out.push(format!(
-            "float_codec rol{}/0x{:08x} -> rol{}/0x{:08x}",
-            prev.float_codec.rotate, prev.float_codec.key, new.float_codec.rotate, new.float_codec.key
+            "float_codec {}Sar{}({}/0x{:08x}) -> {}Sar{}({}/0x{:08x})",
+            prev.float_codec.op_dir,
+            prev.float_codec.shift,
+            prev.float_codec.rotate,
+            prev.float_codec.key,
+            new.float_codec.op_dir,
+            new.float_codec.shift,
+            new.float_codec.rotate,
+            new.float_codec.key
         ));
     }
     for k in ED_LAYOUT {
@@ -408,14 +630,8 @@ pub fn row_cpp(label: &str, digests: &[String], reg: &EngineDamageReg) -> String
             reg.handlers[0], reg.handlers[1], reg.handlers[2]
         ),
         format!("        0x{:x},", reg.evaluator),
-        format!(
-            "        {{{}, 0x{:08x}}},",
-            reg.integer_codec.rotate, reg.integer_codec.key
-        ),
-        format!(
-            "        {{{}, 0x{:08x}}},",
-            reg.float_codec.rotate, reg.float_codec.key
-        ),
+        format!("        {}", format_codec_cpp(&reg.integer_codec)),
+        format!("        {}", format_codec_cpp(&reg.float_codec)),
         "        {".to_string(),
     ];
     for k in ED_LAYOUT {

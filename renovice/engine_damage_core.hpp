@@ -8,16 +8,31 @@
 
 namespace renovice::engine_damage {
 // Codecs are per build (engine_damage_builds.hpp); there is no default key.
-inline std::uint32_t decode_bits(std::uint32_t encoded, std::uintptr_t address, FieldCodec codec) noexcept {
-    switch (codec.kind) {
-    case CodecKind::RorXorSar3:
-        return std::rotr(encoded, codec.rotate) ^ static_cast<std::uint32_t>(address >> 3) ^ codec.key;
-    case CodecKind::RorAddSubSar4:
-        return std::rotr(encoded, codec.rotate) + (codec.key - static_cast<std::uint32_t>(address >> 4));
-    case CodecKind::RolXorSar3:
-    default:
-        return std::rotl(encoded, codec.rotate) ^ static_cast<std::uint32_t>(address >> 3) ^ codec.key;
+inline std::uint32_t apply_mix(std::uint32_t x, MixOp op, std::uint32_t rhs) noexcept {
+    switch (op) {
+        case MixOp::Xor: return x ^ rhs;
+        case MixOp::Add: return x + rhs;
+        case MixOp::Sub: return x - rhs;
     }
+    return x ^ rhs;
+}
+inline std::uint32_t invert_mix(std::uint32_t x, MixOp op, std::uint32_t rhs) noexcept {
+    switch (op) {
+        case MixOp::Xor: return x ^ rhs;
+        case MixOp::Add: return x - rhs;
+        case MixOp::Sub: return x + rhs;
+    }
+    return x ^ rhs;
+}
+inline std::uint32_t decode_bits(std::uint32_t encoded, std::uintptr_t address, FieldCodec codec) noexcept {
+    const std::uint32_t rotated = codec_is_ror(codec.kind)
+        ? std::rotr(encoded, codec.rotate)
+        : std::rotl(encoded, codec.rotate);
+    const std::uint32_t addr_term = static_cast<std::uint32_t>(address >> codec_shift(codec));
+    return apply_mix(
+        apply_mix(rotated, codec_addr_op(codec.kind), addr_term),
+        codec_key_op(codec.kind),
+        codec.key);
 }
 inline std::int32_t decode_integer(std::uint32_t encoded, std::uintptr_t address, FieldCodec codec) noexcept {
     return std::bit_cast<std::int32_t>(decode_bits(encoded, address, codec));
@@ -27,15 +42,14 @@ inline float decode_float(std::uint32_t encoded, std::uintptr_t address, FieldCo
 }
 // Inverse, for regression fixtures only.
 inline std::uint32_t encode_bits(std::uint32_t value, std::uintptr_t address, FieldCodec codec) noexcept {
-    switch (codec.kind) {
-    case CodecKind::RorXorSar3:
-        return std::rotl(value ^ static_cast<std::uint32_t>(address >> 3) ^ codec.key, codec.rotate);
-    case CodecKind::RorAddSubSar4:
-        return std::rotl(value - (codec.key - static_cast<std::uint32_t>(address >> 4)), codec.rotate);
-    case CodecKind::RolXorSar3:
-    default:
-        return std::rotr(value ^ static_cast<std::uint32_t>(address >> 3) ^ codec.key, codec.rotate);
-    }
+    const std::uint32_t addr_term = static_cast<std::uint32_t>(address >> codec_shift(codec));
+    const std::uint32_t pre_rot = invert_mix(
+        invert_mix(value, codec_key_op(codec.kind), codec.key),
+        codec_addr_op(codec.kind),
+        addr_term);
+    return codec_is_ror(codec.kind)
+        ? std::rotl(pre_rot, codec.rotate)
+        : std::rotr(pre_rot, codec.rotate);
 }
 inline bool requested(const config::Flags& flags) noexcept {
     return flags.diagnostics_damage_capture == config::DamageCaptureMode::engine

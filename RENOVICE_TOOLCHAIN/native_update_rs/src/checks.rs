@@ -601,17 +601,30 @@ impl<'a> Checker<'a> {
             .find(|b| b.digests.iter().any(|d| d == &self.new_img.sha256))
             .cloned();
         let text = self.src.text("renovice/engine_damage.cpp")?;
-        let start = text
-            .find("constexpr std::array<const char*, 3> patterns{")
-            .ok_or("engine_damage patterns block not found")?;
-        let end = text[start..].find("};").map(|i| start + i).unwrap();
         let re_pat = Regex::new(r#""([0-9A-F? ]+)""#).unwrap();
-        let pats: Vec<String> = re_pat.captures_iter(&text[start..end]).map(|c| c[1].to_string()).collect();
-        let hs: Vec<Option<usize>> = pats
-            .iter()
-            .map(|p| self.find_sig("renovice/engine_damage", p).1)
-            .collect();
-        if hs.len() != 3 || hs.iter().any(|h| h.is_none()) {
+        let mut selected_hs: Option<[usize; 3]> = None;
+        for marker in [
+            "constexpr std::array<const char*, 3> patterns_u45{",
+            "constexpr std::array<const char*, 3> patterns{",
+        ] {
+            if let Some(start) = text.find(marker) {
+                if let Some(rel_end) = text[start..].find("};") {
+                    let pats: Vec<String> = re_pat
+                        .captures_iter(&text[start..start + rel_end])
+                        .map(|c| c[1].to_string())
+                        .collect();
+                    let hs: Vec<Option<usize>> = pats
+                        .iter()
+                        .map(|p| self.find_sig("renovice/engine_damage", p).1)
+                        .collect();
+                    if hs.len() == 3 && hs.iter().all(|h| h.is_some()) {
+                        selected_hs = Some([hs[0].unwrap(), hs[1].unwrap(), hs[2].unwrap()]);
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(handlers) = selected_hs else {
             self.tables.insert("engine_damage".into(), json!({"status": "review"}));
             self.items.push(json!({
                 "id": "table.engine_damage", "kind": "table", "feature": feature, "scope": "feature",
@@ -620,8 +633,7 @@ impl<'a> Checker<'a> {
                 "reason": "a handler signature is not unique on the new image; no registration (ENGINE_DAMAGE installs nothing)"
             }));
             return Ok(());
-        }
-        let handlers = [hs[0].unwrap(), hs[1].unwrap(), hs[2].unwrap()];
+        };
         let (reg_opt, ev, fail) = engine_damage::derive(self.new_img, handlers, self.seed.unwrap_or(0x768E_5ED0));
         let Some(reg) = reg_opt else {
             self.tables.insert("engine_damage".into(), json!({"status": "review", "failures": fail}));
