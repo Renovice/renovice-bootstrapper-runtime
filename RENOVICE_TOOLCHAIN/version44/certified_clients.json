@@ -94,5 +94,21 @@
     "undump_rva": "1930460",
     "family": 45,
     "note": "45.0.1 Tau (2026.12.09.13.55)"
+  },
+  {
+    "version": "2026.12.11.09.19",
+    "sha256": "02aafc1912cc877cb1ffc4402337cae785874f2cf8f0fb5db84e73279046f160",
+    "undump_raw": "192f100",
+    "undump_rva": "192fd00",
+    "family": 45,
+    "note": "45.0.2 Tau (2026.12.11.09.19 Steam)"
+  },
+  {
+    "version": "2026.12.11.09.19",
+    "sha256": "9f65d630e275315a6e3f4a91e94dcafac7d2e6ac24900816c6028b327d948976",
+    "undump_raw": "192f100",
+    "undump_rva": "192fd00",
+    "family": 45,
+    "note": "45.0.2 Tau (2026.12.11.09.19 DependentLoadFlags=0)"
   }
 ]
