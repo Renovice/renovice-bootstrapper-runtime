@@ -9930,8 +9930,14 @@ int set_damage_callback_adapter(luau_State* state)
 bool same_lua_value(const luau_TValue& lhs, const luau_TValue& rhs) noexcept
 {
 	if (lhs.type != rhs.type) return false;
-	if (lhs.type == LUAU_NUMBER) return lhs.value.as_float == rhs.value.as_float;
+	if (lhs.type == LUAU_NIL) return true;
+	if (lhs.type == LUAU_NUMBER)
+	{
+		return lhs.value.as_float == rhs.value.as_float
+			|| (std::isnan(lhs.value.as_float) && std::isnan(rhs.value.as_float));
+	}
 	if (lhs.type == LUAU_BOOL) return lhs.value.as_bool == rhs.value.as_bool;
+	if (lhs.type == 4) return std::memcmp(&lhs, &rhs, 12) == 0;
 	return lhs.value.as_uintptr == rhs.value.as_uintptr;
 }
 

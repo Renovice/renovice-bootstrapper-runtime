@@ -407,6 +407,9 @@ inline bool pause_top_menu_signature(
 //   45.0.0 2026.12.08.23.26 d5f7c845e198f126: Initialize (proto 365) has 24
 //          captures, builder U15 (root local 145, proto 311); builder gained 1
 //          capture (60 captures, dispatch U59 = root local 121).
+//   45.0.2 2026.12.11.09.19 a795348a2db39964: Initialize (proto 365) has 24
+//          captures, builder U15 (proto 311); builder has 60 captures, dispatch
+//          U59 (derived by u45-literal-scanner topmenu-layout).
 // An unregistered TopMenu key fails closed (no SCRIPTS row).
 struct PauseTopMenuLayout {
 	std::uint64_t top_menu_key;
@@ -420,6 +423,7 @@ inline constexpr PauseTopMenuLayout pause_top_menu_layouts[] = {
 	{0xee5220bab21a9a8aull, 23, 14, 59, 58},
 	{0x9b533c41f2294d14ull, 24, 15, 59, 58},
 	{0xd5f7c845e198f126ull, 24, 15, 60, 59},
+	{0xa795348a2db39964ull, 24, 15, 60, 59},
 };
 
 inline const PauseTopMenuLayout* pause_top_menu_layout(std::uint64_t top_menu_key) noexcept
