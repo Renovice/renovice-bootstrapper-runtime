@@ -1,6 +1,8 @@
+#include "../../renovice/cache_manifest_merge_core.hpp"
 #include "../../renovice/content_overlay_core.hpp"
 #include "../../renovice/content_packages_core.hpp"
 #include "../../renovice/packages_merge_core.hpp"
+#include "../../renovice/products_manifest_merge_core.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -468,42 +470,51 @@ void test_packages_merge_core()
 	expect(merge_custom_types_into_packages_bin(stock, {}, same, rep, err) && same == stock,
 		"zero custom types produces byte-identical Packages.bin");
 
-	// 4. Merge chained child BEFORE parent + existing dir + empty body + explicit flags
+	// 4. Merge chained child BEFORE parent + existing dir (merged in-place!) + empty body + explicit flags
 	const std::vector<CustomTypeSpec> batch = { s_child, s_belt, s_fx, s_alias };
 	std::vector<std::uint8_t> merged;
 	expect(merge_custom_types_into_packages_bin(stock, batch, merged, rep, err),
 		"merge 4 custom types succeeded");
-	expect(rep.added_type_count == 4 && rep.added_dir_block_count == 3 && rep.added_text_count == 3,
-		"merge report counts exact (4 types, 3 dir blocks, 3 texts)");
+	expect(rep.added_type_count == 4 && rep.merged_existing_dir_count == 1
+		&& rep.added_dir_block_count == 2 && rep.added_text_count == 3,
+		"merge report counts exact (4 types, 1 existing dir merged in-place, 2 new dir blocks, 3 texts)");
 
 	PackagesBinLayout merged_layout;
 	expect(parse_packages_bin_layout(merged, merged_layout, err),
 		"merged Packages.bin re-parses cleanly with exact 0xF0BC0 layout");
-	expect(merged_layout.dir_count == 5 && merged_layout.entity_count == 7
+	expect(merged_layout.dir_count == 4 && merged_layout.entity_count == 7
 		&& merged_layout.stock_text_count == 5 && merged_layout.stock_bits_used == 12,
-		"merged layout dir_count=5, entity_count=7, text_count=5, bits=12");
+		"merged layout dir_count=4 (no duplicate /Lotus/Fx/), entity_count=7, text_count=5, bits=12");
 
-	// Verify inherited 3-byte flags propagated from /Lotus/Skins/BaseBelt -> ComfyBelt -> ComfyBeltPrime!
+	// Verify concrete flag derivation:
+	// - ComfyBelt has child ComfyBeltPrime -> 01 02 01 (HAS_CHILDREN bit preserved!)
+	// - ComfyBeltPrime is a concrete leaf -> 01 00 01 (HAS_CHILDREN cleared!)
+	// - CustomSpark kept explicit Flags=09 22 02
+	// - SilentAlias leaf inherited BaseEmitter 09 20 02 -> 09 20 02
 	const auto belt_flags = merged_layout.stock_type_flags_lower.at("/lotus/custom/belt/comfybelt");
 	const auto prime_flags = merged_layout.stock_type_flags_lower.at("/lotus/custom/belt/comfybeltprime");
 	const auto spark_flags = merged_layout.stock_type_flags_lower.at("/lotus/fx/customspark");
 	const auto alias_flags = merged_layout.stock_type_flags_lower.at("/lotus/fx/custom/silentalias");
-	expect(belt_flags == std::array<std::uint8_t, 3>{ 0x01, 0x02, 0x01 }, "ComfyBelt inherited BaseBelt flags");
-	expect(prime_flags == std::array<std::uint8_t, 3>{ 0x01, 0x02, 0x01 }, "ComfyBeltPrime inherited chained flags");
+	expect(belt_flags == std::array<std::uint8_t, 3>{ 0x01, 0x02, 0x01 }, "ComfyBelt has custom child -> 01 02 01");
+	expect(prime_flags == std::array<std::uint8_t, 3>{ 0x01, 0x00, 0x01 }, "ComfyBeltPrime concrete leaf -> 01 00 01");
 	expect(spark_flags == std::array<std::uint8_t, 3>{ 0x09, 0x22, 0x02 }, "CustomSpark kept explicit flags");
-	expect(alias_flags == std::array<std::uint8_t, 3>{ 0x09, 0x20, 0x02 }, "SilentAlias inherited BaseEmitter flags");
+	expect(alias_flags == std::array<std::uint8_t, 3>{ 0x09, 0x20, 0x02 }, "SilentAlias concrete leaf -> 09 20 02");
 
-	// Verify exact NUL-terminated raw bytes in merged comZ tail!
+	// Verify exact NUL-terminated raw bytes in merged comZ:
+	// - EmitRate=50\n\0 was inserted in-place inside /Lotus/Fx/ (right before stock /Lotus/Skins/)
+	// - ComfyBelt + ComfyBeltPrime texts sit in sorted order at the comZ tail!
 	const std::span<const std::uint8_t> com_z(
 		merged.data() + merged_layout.cz_off + 4, merged_layout.cz_len);
 	const std::string expected_tail =
 		std::string("Mesh=/Lotus/Custom/Belt/ComfyBelt_skel.fbx\nTint=1\n") + '\0'
-		+ std::string("GoldTrim=1\n") + '\0'
-		+ std::string("EmitRate=50\n") + '\0';
+		+ std::string("GoldTrim=1\n") + '\0';
 	expect(com_z.size() >= expected_tail.size()
 		&& std::memcmp(com_z.data() + (com_z.size() - expected_tail.size()),
 			expected_tail.data(), expected_tail.size()) == 0,
-		"merged comZ tail holds exact NUL-terminated uncompressed texts in sorted order");
+		"merged comZ tail holds exact NUL-terminated uncompressed texts for new dirs");
+	const std::string com_z_str(reinterpret_cast<const char*>(com_z.data()), com_z.size());
+	expect(com_z_str.find(std::string("EmitRate=50\n") + '\0') != std::string::npos,
+		"in-place existing-dir text inserted cleanly inside comZ");
 
 	// 5. Negative fail-closed cases
 	CustomTypeSpec dup_stock = s_belt;
@@ -746,6 +757,338 @@ int run_live_merge_cli(const char* in_path, const char* out_path)
 }
 } // namespace
 
+void test_persistent_streaming_translation()
+{
+	const auto stock_toc = make_synthetic_toc();
+	const std::uint64_t stock_cache_size = 70000ull; // non-aligned intentionally
+
+	const std::vector<OverlayRequest> reqs = {
+		{ "Lotus/Characters/EmberBodyMat", OverlayMode::ReplaceExisting, 1234u, 0u },
+		{ "Lotus/Custom/Belt/ComfyBelt_skel.fbx", OverlayMode::AddNew, 5000u, 1u },
+	};
+
+	const auto built = build_virtual_archive_image(stock_toc, stock_cache_size, reqs);
+	expect(built.ok, "stream test: build_virtual_archive_image succeeded");
+	expect(built.image.stock_entry_count > 0 && built.image.stock_dir_count > 0,
+		"stream test: stock_entry_count and stock_dir_count populated");
+
+	DiskOverlayGeometry geom{};
+	geom.stock_cache_size = built.image.stock_cache_size;
+	geom.virtual_cache_size = built.image.virtual_cache_size;
+	geom.stock_entry_count = built.image.stock_entry_count;
+	geom.added_toc_entry_count = built.image.added_count + built.image.added_dir_count;
+	geom.stock_dir_count = built.image.stock_dir_count;
+	geom.added_dir_count = static_cast<std::int32_t>(built.image.added_dir_count);
+
+	// Simulated on-disk stock .toc and .cache starting from pure stock.
+	std::vector<std::uint8_t> disk_toc = stock_toc;
+	std::vector<std::uint8_t> disk_cache(static_cast<std::size_t>(stock_cache_size), 0x11);
+
+	auto apply_disk_write = [](std::vector<std::uint8_t>& file, std::uint64_t off, const std::uint8_t* data, std::size_t len)
+	{
+		if (off + len > file.size()) file.resize(static_cast<std::size_t>(off + len), 0);
+		std::memcpy(file.data() + off, data, len);
+	};
+
+	// 1. Streamed stock payload written at virtual_cache_size -> lands on disk at stock_cache_size.
+	const std::vector<std::uint8_t> streamed_payload(2048, 0x7E);
+	DiskCacheSegment segs[2]{};
+	std::size_t seg_count = 0;
+	bool touches_mod = false;
+	split_cache_write_for_disk(geom, geom.virtual_cache_size, streamed_payload.size(), segs, seg_count, touches_mod);
+	expect(seg_count == 1 && !touches_mod && segs[0].disk_offset == stock_cache_size && segs[0].length == 2048,
+		"stream test: streamed cache write shifts cleanly to stock_cache_size");
+	apply_disk_write(disk_cache, segs[0].disk_offset, streamed_payload.data(), segs[0].length);
+
+	// 2. Write targeting virtual mod gap [stock_cache_size, virtual_cache_size) must NOT touch disk.
+	split_cache_write_for_disk(geom, geom.stock_cache_size + 16, 256, segs, seg_count, touches_mod);
+	expect(seg_count == 0 && touches_mod, "stream test: write inside mod cache gap blocked from disk");
+
+	// 3. Append a new streamed stock directory (virtual idx = S + M) + file inside it (virtual idx = S + M + 1).
+	const std::size_t virt_new_dir_idx = geom.stock_entry_count + geom.added_toc_entry_count;
+	const std::int32_t virt_new_dir_id = geom.stock_dir_count + geom.added_dir_count + 1;
+
+	TocDiskEntry new_dir{};
+	new_dir.cache_offset = -1;
+	new_dir.timestamp = 0;
+	new_dir.comp_len = 0;
+	new_dir.raw_len = 0;
+	new_dir.reserved = 0;
+	new_dir.parent_dir = 0; // under "/"
+	std::memcpy(new_dir.name, "StreamedStockDir", 17);
+
+	std::uint64_t disk_off = 0;
+	TocDiskEntry translated{};
+	expect(translate_toc_record_for_disk(geom, virt_new_dir_idx, new_dir, disk_off, translated),
+		"stream test: new streamed dir translates for disk");
+	expect(disk_off == sizeof(TocHeader) + geom.stock_entry_count * sizeof(TocDiskEntry),
+		"stream test: new streamed dir lands at exact stock TOC end");
+	expect(translated.parent_dir == 0 && translated.cache_offset == -1,
+		"stream test: new streamed dir fields intact");
+	apply_disk_write(disk_toc, disk_off, reinterpret_cast<const std::uint8_t*>(&translated), sizeof(TocDiskEntry));
+
+	TocDiskEntry new_file{};
+	new_file.cache_offset = static_cast<std::int64_t>(geom.virtual_cache_size);
+	new_file.timestamp = 0x01DB000011223344ull;
+	new_file.comp_len = 2048;
+	new_file.raw_len = 2048;
+	new_file.reserved = 0;
+	new_file.parent_dir = virt_new_dir_id; // points to newly appended streamed dir
+	std::memcpy(new_file.name, "StreamedAsset.bin", 18);
+
+	expect(translate_toc_record_for_disk(geom, virt_new_dir_idx + 1, new_file, disk_off, translated),
+		"stream test: new streamed file translates for disk");
+	expect(disk_off == sizeof(TocHeader) + (geom.stock_entry_count + 1) * sizeof(TocDiskEntry),
+		"stream test: new streamed file lands right after streamed dir on disk");
+	expect(translated.cache_offset == static_cast<std::int64_t>(stock_cache_size),
+		"stream test: new streamed file cache_offset translated back to stock_cache_size");
+	expect(translated.parent_dir == geom.stock_dir_count + 1,
+		"stream test: new streamed file parent_dir shifted past mod dirs");
+	apply_disk_write(disk_toc, disk_off, reinterpret_cast<const std::uint8_t*>(&translated), sizeof(TocDiskEntry));
+
+	// 4. Reject writing into virtual mod TOC slot [S, S + M), or pointing to mod dir or mod cache!
+	expect(!translate_toc_record_for_disk(geom, geom.stock_entry_count, new_file, disk_off, translated),
+		"stream test: mod TOC slot write blocked from disk");
+	TocDiskEntry bad_mod_ptr = new_file;
+	bad_mod_ptr.cache_offset = static_cast<std::int64_t>(built.image.virtual_base_offset);
+	bad_mod_ptr.parent_dir = 0;
+	expect(!translate_toc_record_for_disk(geom, 0, bad_mod_ptr, disk_off, translated),
+		"stream test: record pointing into mod cache blocked from disk");
+	TocDiskEntry bad_mod_dir = new_file;
+	bad_mod_dir.parent_dir = geom.stock_dir_count + 1; // mod dir ID!
+	expect(!translate_toc_record_for_disk(geom, virt_new_dir_idx + 2, bad_mod_dir, disk_off, translated),
+		"stream test: record referencing mod dir blocked from disk");
+
+	// 5. Re-parse the resulting pure on-disk stock TOC + cache WITHOUT any mod overlay active!
+	std::unordered_map<std::string, TocDiskEntry> disk_live;
+	expect(validate_toc_engine_invariants(disk_toc, disk_cache.size(), disk_live),
+		"stream test: persisted on-disk stock TOC passes all engine invariants with zero mods");
+	expect(disk_live.count("/StreamedStockDir/StreamedAsset.bin") == 1,
+		"stream test: streamed stock asset persisted permanently in vanilla TOC");
+	expect(disk_live.count("/Lotus/Custom/Belt/ComfyBelt_skel.fbx") == 0,
+		"stream test: zero mod assets leaked into vanilla TOC on disk");
+
+	// 6. Verify OpenWF/ModCache disk slice mapping across stock gap, modcache payload, and streamed suffix.
+	std::size_t dst_off = 0;
+	std::uint64_t mod_file_off = 0;
+	std::size_t mod_len = 0;
+	expect(!compute_modcache_read_slice(
+		built.image.virtual_base_offset, built.image.virtual_cache_size,
+		0, built.image.virtual_base_offset, dst_off, mod_file_off, mod_len),
+		"modcache slice: stock/alignment prefix does not hit .modcache");
+	expect(compute_modcache_read_slice(
+		built.image.virtual_base_offset, built.image.virtual_cache_size,
+		built.image.virtual_base_offset - 64, built.image.virtual_base_offset + 512,
+		dst_off, mod_file_off, mod_len)
+		&& dst_off == 64 && mod_file_off == 0 && mod_len == 512,
+		"modcache slice: straddling alignment gap -> exact file_off=0, dst_off=64, len=512");
+	expect(compute_modcache_read_slice(
+		built.image.virtual_base_offset, built.image.virtual_cache_size,
+		built.image.virtual_cache_size - 128, built.image.virtual_cache_size + 256,
+		dst_off, mod_file_off, mod_len)
+		&& dst_off == 0
+		&& mod_file_off == (built.image.virtual_cache_size - built.image.virtual_base_offset - 128)
+		&& mod_len == 128,
+		"modcache slice: straddling streamed suffix clamps cleanly at .modcache EOF");
+	expect(!compute_modcache_read_slice(
+		built.image.virtual_base_offset, built.image.virtual_cache_size,
+		built.image.virtual_cache_size, built.image.virtual_cache_size + 4096,
+		dst_off, mod_file_off, mod_len),
+		"modcache slice: pure streamed suffix >= virtual_cache_size bypasses .modcache");
+}
+
+void test_products_manifest_merge_core()
+{
+	using namespace renovice::products_manifest_merge;
+	using namespace renovice::packages_merge;
+
+	// 1. Classification helper
+	CustomTypeSpec s_store;
+	s_store.full_path = "/Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburHeirloomSkin";
+	s_store.parent_path = "/Lotus/Types/Game/StoreItemSpecializations/LotusSuitCustomizationStoreItem";
+	expect(is_custom_store_item_type(s_store), "detect /Lotus/StoreItems/... as StoreItem");
+
+	CustomTypeSpec s_nonstore;
+	s_nonstore.full_path = "/Lotus/Upgrades/Skins/Excalibur/ExcaliburHeirloomSkin";
+	s_nonstore.parent_path = "/Lotus/Types/Game/LotusWarframeCustomization";
+	expect(!is_custom_store_item_type(s_nonstore), "do not classify customization asset itself as StoreItem");
+
+	// 2. Build synthetic U45 ProductsManifest matching live H.AnimRetarget layout
+	const std::string stock_text =
+		"StoreItems={\n"
+		"    /Lotus/StoreItems/Upgrades/Skins/Ember/EmberHeirloomSkin,\n"
+		"    /Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburDeluxeSkin\n"
+		"}\n"
+		"FeaturedSlotItems={\n"
+		"    {\n"
+		"        StoreItem=/Lotus/StoreItems/Upgrades/Skins/Ember/EmberHeirloomSkin\n"
+		"    }\n"
+		"}\n"
+		"GiftBonusManifest={\n"
+		"}\n";
+	const std::uint8_t footer[9] = { 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+	std::vector<std::uint8_t> stock_blob;
+	for (std::uint8_t i = 0; i < 16; ++i) stock_blob.push_back(static_cast<std::uint8_t>(0xA0 + i));
+	append_u32_le(stock_blob, 0u); // dep_count
+	append_u32_le(stock_blob, static_cast<std::uint32_t>(stock_text.size()));
+	stock_blob.insert(stock_blob.end(), stock_text.begin(), stock_text.end());
+	stock_blob.insert(stock_blob.end(), footer, footer + sizeof(footer));
+
+	// 3. Zero items -> byte-identical
+	std::vector<std::uint8_t> out;
+	ProductsManifestMergeReport rep;
+	std::string err;
+	expect(merge_store_items_into_products_manifest(stock_blob, {}, out, rep, err) && out == stock_blob,
+		"ProductsManifest zero items -> byte-identical");
+
+	// 4. Insert 2 new StoreItems + 1 duplicate (case-insensitive)
+	const std::vector<std::string> items = {
+		"/Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburHeirloomSkin",
+		"/lotus/storeitems/upgrades/skins/ember/emberheirloomskin", // duplicate
+		"/Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburHeirloomHelmet",
+	};
+	expect(merge_store_items_into_products_manifest(stock_blob, items, out, rep, err),
+		"ProductsManifest merge succeeded");
+	expect(rep.existing_item_count == 2 && rep.added_item_count == 2 && rep.skipped_duplicate_count == 1,
+		"ProductsManifest merge report counts exact (existing=2, added=2, skipped_dup=1)");
+
+	const std::uint32_t out_text_len = read_u32_le(out.data() + 20);
+	expect(out_text_len == rep.new_text_len && kHeaderSize + out_text_len + sizeof(footer) == out.size(),
+		"ProductsManifest updated text_len and total size exact");
+	expect(std::memcmp(out.data() + kHeaderSize + out_text_len, footer, sizeof(footer)) == 0,
+		"ProductsManifest 9-byte binary footer preserved verbatim");
+
+	const std::string out_text(reinterpret_cast<const char*>(out.data() + kHeaderSize), out_text_len);
+	const std::string expected_store_section =
+		"StoreItems={\n"
+		"    /Lotus/StoreItems/Upgrades/Skins/Ember/EmberHeirloomSkin,\n"
+		"    /Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburDeluxeSkin,\n"
+		"    /Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburHeirloomHelmet,\n"
+		"    /Lotus/StoreItems/Upgrades/Skins/Excalibur/ExcaliburHeirloomSkin\n"
+		"}\n"
+		"FeaturedSlotItems={\n";
+	expect(out_text.rfind(expected_store_section, 0) == 0,
+		"ProductsManifest StoreItems block formatted cleanly with exact commas and sorted insertion");
+
+	// 5. Negative fail-closed tests
+	std::vector<std::uint8_t> bad_dep = stock_blob;
+	bad_dep[16] = 1;
+	expect(!merge_store_items_into_products_manifest(bad_dep, items, out, rep, err),
+		"ProductsManifest rejects non-zero dep_count");
+
+	const std::vector<std::string> bad_items = { "NotStartingWithSlash" };
+	expect(!merge_store_items_into_products_manifest(stock_blob, bad_items, out, rep, err),
+		"ProductsManifest rejects invalid StoreItem path");
+}
+
+void test_cache_manifest_merge_core()
+{
+	using namespace renovice::cache_manifest_merge;
+	using namespace renovice::packages_merge;
+
+	auto push_entry = [](std::vector<std::uint8_t>& buf, const std::string& path, std::uint8_t hbyte, std::uint32_t fs)
+	{
+		append_u32_le(buf, static_cast<std::uint32_t>(path.size()));
+		buf.insert(buf.end(), path.begin(), path.end());
+		for (int i = 0; i < 16; ++i) buf.push_back(hbyte);
+		append_u32_le(buf, fs);
+	};
+
+	// Build 3-chunk synthetic U45 B.Cache.Windows.bin matching live structure
+	std::vector<std::uint8_t> stock;
+	for (std::uint8_t i = 0; i < 16; ++i) stock.push_back(static_cast<std::uint8_t>(0x30 + i));
+	append_u32_le(stock, 0x0Eu); // U45 manifest version
+	// Chunk 0 (2 meta entries)
+	append_u32_le(stock, 2u);
+	push_entry(stock, "/Dependancies.bin", 0x11, kFlagHasH | 100u);
+	push_entry(stock, "/Packages.bin", 0x22, kFlagHasH | 200u);
+	// Chunk 1 (2 regular assets)
+	append_u32_le(stock, 2u);
+	push_entry(stock, "/Lotus/Existing/Body_skel.fbx", 0x33, kFlagHasH | kFlagHasB | 1000u);
+	push_entry(stock, "/Lotus/Existing/Mat", 0x44, kFlagHasH | 300u);
+	// Chunk 2 (1 tail entry)
+	append_u32_le(stock, 1u);
+	push_entry(stock, "/Lotus/Tail/Icon.png", 0x55, kFlagHasH | kFlagHasF | 400u);
+
+	// 1. Zero entries -> byte-identical
+	std::vector<std::uint8_t> out;
+	CacheManifestMergeReport rep;
+	std::string err;
+	expect(merge_entries_into_cache_manifest(stock, {}, out, rep, err) && out == stock,
+		"CacheManifest zero entries -> byte-identical");
+
+	// 2. Mix of 2 new entries + 1 Chunk 1 replacement + 1 Chunk 2 replacement (tests offset shift!)
+	CustomManifestEntry add_mesh;
+	add_mesh.virtual_path = "/Lotus/Custom/ExcalBody_skel.fbx";
+	add_mesh.hash16.fill(0xAA);
+	add_mesh.has_h = true; add_mesh.has_b = true; add_mesh.has_f = false; add_mesh.total_size = 970657;
+
+	CustomManifestEntry add_tex;
+	add_tex.virtual_path = "/Lotus/Custom/ExcalTint_t.png";
+	add_tex.hash16.fill(0xBB);
+	add_tex.has_h = true; add_tex.has_b = true; add_tex.has_f = true; add_tex.total_size = 5592729;
+
+	CustomManifestEntry rep_c1;
+	rep_c1.virtual_path = "/lotus/existing/mat"; // case-insensitive match!
+	rep_c1.hash16.fill(0xCC);
+	rep_c1.has_h = true; rep_c1.has_b = false; rep_c1.has_f = false; rep_c1.total_size = 777;
+
+	CustomManifestEntry rep_c2;
+	rep_c2.virtual_path = "/Lotus/Tail/Icon.png";
+	rep_c2.hash16.fill(0xDD);
+	rep_c2.has_h = true; rep_c2.has_b = false; rep_c2.has_f = true; rep_c2.total_size = 888;
+
+	const std::vector<CustomManifestEntry> batch = { add_tex, rep_c2, add_mesh, rep_c1 };
+	expect(merge_entries_into_cache_manifest(stock, batch, out, rep, err),
+		"CacheManifest merge succeeded");
+	expect(rep.stock_entry_count == 5 && rep.chunk_count == 3
+		&& rep.added_entry_count == 2 && rep.updated_entry_count == 2,
+		"CacheManifest merge report exact (stock=5, chunks=3, added=2, updated=2)");
+	expect(std::memcmp(out.data(), stock.data(), kHeaderSize) == 0,
+		"CacheManifest leading 20-byte header & stock hash preserved verbatim");
+
+	// Re-parse merged manifest and verify every single chunk, entry, hash, and flags_size
+	std::size_t p = kHeaderSize;
+	std::vector<std::uint32_t> chunk_counts;
+	std::unordered_map<std::string, std::pair<std::uint8_t, std::uint32_t>> parsed;
+	while (p < out.size())
+	{
+		const std::uint32_t cnt = read_u32_le(out.data() + p); p += 4;
+		chunk_counts.push_back(cnt);
+		for (std::uint32_t i = 0; i < cnt; ++i)
+		{
+			const std::uint32_t plen = read_u32_le(out.data() + p); p += 4;
+			const std::string path(reinterpret_cast<const char*>(out.data() + p), plen);
+			const std::uint8_t h0 = out[p + plen];
+			const std::uint32_t fs = read_u32_le(out.data() + p + plen + 16);
+			parsed.emplace(path, std::make_pair(h0, fs));
+			p += plen + 20;
+		}
+	}
+	expect(p == out.size(), "merged CacheManifest parses with zero trailing bytes");
+	expect(chunk_counts == std::vector<std::uint32_t>({ 2u, 4u, 1u }),
+		"merged CacheManifest chunk counts == [2, 4, 1]");
+	expect(parsed.at("/Lotus/Custom/ExcalBody_skel.fbx")
+		== std::make_pair(std::uint8_t{ 0xAA }, (kFlagHasH | kFlagHasB | 970657u)),
+		"new H+B mesh entry has exact 0x60xxxxxx flags and hash");
+	expect(parsed.at("/Lotus/Custom/ExcalTint_t.png")
+		== std::make_pair(std::uint8_t{ 0xBB }, (kFlagHasH | kFlagHasB | kFlagHasF | 5592729u)),
+		"new H+B+F texture entry has exact 0xE0xxxxxx flags and hash");
+	expect(parsed.at("/Lotus/Existing/Mat")
+		== std::make_pair(std::uint8_t{ 0xCC }, (kFlagHasH | 777u)),
+		"replaced Chunk 1 entry updated in-place");
+	expect(parsed.at("/Lotus/Tail/Icon.png")
+		== std::make_pair(std::uint8_t{ 0xDD }, (kFlagHasH | kFlagHasF | 888u)),
+		"replaced Chunk 2 entry updated cleanly after Chunk 1 insertion shift");
+
+	// 3. Negative fail-closed
+	CustomManifestEntry bad;
+	bad.virtual_path = "MissingLeadingSlash";
+	expect(!merge_entries_into_cache_manifest(stock, std::span<const CustomManifestEntry>(&bad, 1), out, rep, err),
+		"CacheManifest rejects invalid virtual path");
+}
+
 int main(int argc, char** argv)
 {
 	if (argc == 4 && std::strcmp(argv[1], "--merge-live-test") == 0)
@@ -755,8 +1098,11 @@ int main(int argc, char** argv)
 
 	test_path_parsing();
 	test_toc_patch_and_append_and_read();
+	test_persistent_streaming_translation();
 	test_pluto_scripts_aliases();
 	test_packages_merge_core();
+	test_products_manifest_merge_core();
+	test_cache_manifest_merge_core();
 	test_content_packages_core();
 
 	if (failures != 0)

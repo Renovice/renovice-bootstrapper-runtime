@@ -260,6 +260,8 @@ struct VirtualArchiveImage
 	std::uint64_t stock_cache_size = 0;
 	std::uint64_t virtual_base_offset = 0;
 	std::uint64_t virtual_cache_size = 0;
+	std::size_t stock_entry_count = 0;
+	std::int32_t stock_dir_count = 0;
 	std::vector<std::uint8_t> virtual_toc;
 	std::vector<VirtualSpan> spans; // sorted ascending by virtual_offset
 	std::size_t replaced_count = 0;
@@ -267,6 +269,172 @@ struct VirtualArchiveImage
 	std::size_t added_dir_count = 0;
 	std::vector<std::string> skipped_missing_replacements;
 };
+
+struct DiskOverlayGeometry
+{
+	std::uint64_t stock_cache_size = 0;
+	std::uint64_t virtual_cache_size = 0;
+	std::size_t stock_entry_count = 0;
+	std::size_t added_toc_entry_count = 0;
+	std::int32_t stock_dir_count = 0;
+	std::int32_t added_dir_count = 0;
+
+	std::uint64_t cache_delta() const
+	{
+		return (virtual_cache_size >= stock_cache_size)
+			? (virtual_cache_size - stock_cache_size)
+			: 0;
+	}
+};
+
+struct DiskCacheSegment
+{
+	std::size_t src_offset = 0;
+	std::uint64_t disk_offset = 0;
+	std::size_t length = 0;
+};
+
+// Translate a virtual TOC entry write back to its exact stock on-disk offset and
+// stock-relative cache_offset / parent_dir. Returns false if the entry belongs to
+// our virtual mod overlay (or references mod-only cache/dir ranges) so stock .toc
+// on disk NEVER receives a mod pointer or a header (bytes 0..7) overwrite.
+inline bool translate_toc_record_for_disk(
+	const DiskOverlayGeometry& geom,
+	std::size_t virtual_entry_idx,
+	const TocDiskEntry& raw_in,
+	std::uint64_t& disk_byte_offset_out,
+	TocDiskEntry& disk_entry_out)
+{
+	disk_byte_offset_out = 0;
+	// Never persist into the appended virtual mod TOC slot range [S, S + M).
+	if (virtual_entry_idx >= geom.stock_entry_count
+		&& virtual_entry_idx < geom.stock_entry_count + geom.added_toc_entry_count)
+	{
+		return false;
+	}
+
+	if (raw_in.parent_dir < 0)
+	{
+		return false;
+	}
+
+	const std::int32_t mod_dir_end = geom.stock_dir_count + geom.added_dir_count;
+	if (raw_in.parent_dir > geom.stock_dir_count && raw_in.parent_dir <= mod_dir_end)
+	{
+		// Entry lives under a virtual mod directory — keep RAM-only.
+		return false;
+	}
+
+	disk_entry_out = raw_in;
+	if (disk_entry_out.parent_dir > mod_dir_end)
+	{
+		disk_entry_out.parent_dir -= geom.added_dir_count;
+	}
+
+	if (disk_entry_out.cache_offset != -1)
+	{
+		if (disk_entry_out.cache_offset < 0)
+		{
+			return false;
+		}
+		const std::uint64_t off = static_cast<std::uint64_t>(disk_entry_out.cache_offset);
+		if (off >= geom.stock_cache_size && off < geom.virtual_cache_size)
+		{
+			// Entry points into our virtual mod cache payload region — keep RAM-only.
+			return false;
+		}
+		if (off >= geom.virtual_cache_size)
+		{
+			disk_entry_out.cache_offset = static_cast<std::int64_t>(off - geom.cache_delta());
+		}
+	}
+
+	const std::size_t disk_entry_idx = (virtual_entry_idx < geom.stock_entry_count)
+		? virtual_entry_idx
+		: (virtual_entry_idx - geom.added_toc_entry_count);
+	disk_byte_offset_out = sizeof(TocHeader) + disk_entry_idx * sizeof(TocDiskEntry);
+	return true;
+}
+
+// Split a virtual .cache write [write_offset, write_offset + len) into stock on-disk
+// segments (prefix < stock_cache_size and/or suffix >= virtual_cache_size shifted by
+// -cache_delta), while excluding the virtual mod gap [stock_cache_size, virtual_cache_size).
+inline void split_cache_write_for_disk(
+	const DiskOverlayGeometry& geom,
+	std::uint64_t write_offset,
+	std::size_t len,
+	DiskCacheSegment out_disk[2],
+	std::size_t& out_disk_count,
+	bool& touches_mod_region)
+{
+	out_disk_count = 0;
+	touches_mod_region = false;
+	if (len == 0) return;
+
+	const std::uint64_t write_end = write_offset + static_cast<std::uint64_t>(len);
+	const std::uint64_t c = geom.stock_cache_size;
+	const std::uint64_t v = geom.virtual_cache_size;
+
+	if (write_offset < c)
+	{
+		const std::uint64_t seg_end = (std::min)(write_end, c);
+		out_disk[out_disk_count++] = DiskCacheSegment{
+			0u,
+			write_offset,
+			static_cast<std::size_t>(seg_end - write_offset)
+		};
+	}
+
+	if (write_end > c && write_offset < v)
+	{
+		touches_mod_region = true;
+	}
+
+	if (write_end > v)
+	{
+		const std::uint64_t seg_start = (std::max)(write_offset, v);
+		out_disk[out_disk_count++] = DiskCacheSegment{
+			static_cast<std::size_t>(seg_start - write_offset),
+			seg_start - geom.cache_delta(),
+			static_cast<std::size_t>(write_end - seg_start)
+		};
+	}
+}
+
+// Map a virtual .cache read [req_start, req_end) onto the separate disk-backed
+// OpenWF/ModCache/<Archive>.modcache file covering [virtual_base_offset, virtual_cache_size).
+inline bool compute_modcache_read_slice(
+	std::uint64_t virtual_base_offset,
+	std::uint64_t virtual_cache_size,
+	std::uint64_t req_start,
+	std::uint64_t req_end,
+	std::size_t& dst_offset_out,
+	std::uint64_t& modcache_file_offset_out,
+	std::size_t& length_out)
+{
+	dst_offset_out = 0;
+	modcache_file_offset_out = 0;
+	length_out = 0;
+	if (virtual_cache_size <= virtual_base_offset || req_end <= req_start) return false;
+	const std::uint64_t ov_start = (std::max)(req_start, virtual_base_offset);
+	const std::uint64_t ov_end = (std::min)(req_end, virtual_cache_size);
+	if (ov_end <= ov_start) return false;
+	dst_offset_out = static_cast<std::size_t>(ov_start - req_start);
+	modcache_file_offset_out = ov_start - virtual_base_offset;
+	length_out = static_cast<std::size_t>(ov_end - ov_start);
+	return true;
+}
+
+inline std::uint64_t fnv1a_64_update(std::uint64_t state, const void* data, std::size_t len) noexcept
+{
+	const auto* bytes = static_cast<const std::uint8_t*>(data);
+	for (std::size_t i = 0; i < len; ++i)
+	{
+		state ^= static_cast<std::uint64_t>(bytes[i]);
+		state *= 1099511628211ull;
+	}
+	return state;
+}
 
 struct BuildVirtualArchiveResult
 {
@@ -357,6 +525,9 @@ inline BuildVirtualArchiveResult build_virtual_archive_image(
 			live_file_lookup[std::move(full_file)] = i;
 		}
 	}
+
+	result.image.stock_entry_count = entry_count;
+	result.image.stock_dir_count = static_cast<std::int32_t>(dir_paths_lower.size() - 1u);
 
 	// Deduplicate requests by lowercase virtual path: ReplaceExisting wins over AddNew.
 	struct ResolvedRequest

@@ -1,9 +1,11 @@
 #include "content_overlay.hpp"
 
 #include "config.hpp"
+#include "cache_manifest_merge_core.hpp"
 #include "content_overlay_core.hpp"
 #include "content_packages_core.hpp"
 #include "packages_merge_core.hpp"
+#include "products_manifest_merge_core.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -14,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -37,6 +40,11 @@ using CreateIoCompletionPortFn = HANDLE(WINAPI*)(HANDLE, HANDLE, ULONG_PTR, DWOR
 using ReadFileFn = BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 using ReadFileExFn = BOOL(WINAPI*)(
 	HANDLE, LPVOID, DWORD, LPOVERLAPPED, LPOVERLAPPED_COMPLETION_ROUTINE);
+using WriteFileFn = BOOL(WINAPI*)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
+using WriteFileExFn = BOOL(WINAPI*)(
+	HANDLE, LPCVOID, DWORD, LPOVERLAPPED, LPOVERLAPPED_COMPLETION_ROUTINE);
+using SetEndOfFileFn = BOOL(WINAPI*)(HANDLE);
+using FlushFileBuffersFn = BOOL(WINAPI*)(HANDLE);
 
 struct PayloadEntry
 {
@@ -44,16 +52,54 @@ struct PayloadEntry
 	std::shared_ptr<const std::vector<std::uint8_t>> bytes;
 };
 
+struct RuntimeWriteSpan
+{
+	std::uint64_t offset = 0;
+	std::vector<std::uint8_t> bytes;
+};
+
 struct ArchiveState
 {
 	std::string archive_name;
 	std::string archive_lower;
+	std::filesystem::path stock_toc_disk_path;
 	std::filesystem::path stock_cache_disk_path;
+	std::filesystem::path modcache_disk_path;
 	std::uint64_t stock_cache_size = 0;
+	std::uint64_t virtual_base_offset = 0;
 	std::uint64_t virtual_cache_size = 0;
-	std::shared_ptr<const std::vector<std::uint8_t>> virtual_toc;
+	DiskOverlayGeometry geom;
 	std::vector<VirtualSpan> spans;
-	std::vector<PayloadEntry> payloads;
+	std::vector<std::filesystem::path> payload_disk_paths; // lightweight paths only (zero payload bytes in RAM)
+
+	// In-RAM overlay + offset-translated persistent disk pass-through for stock streaming.
+	mutable SRWLOCK rw_lock = SRWLOCK_INIT;
+	mutable std::vector<std::uint8_t> toc_bytes;
+	mutable std::uint64_t runtime_cache_size = 0;
+	mutable std::vector<RuntimeWriteSpan> runtime_mod_cache_writes;
+	mutable std::atomic_bool has_runtime_writes{ false };
+
+	ArchiveState() = default;
+	ArchiveState(const ArchiveState& other)
+		: archive_name(other.archive_name)
+		, archive_lower(other.archive_lower)
+		, stock_toc_disk_path(other.stock_toc_disk_path)
+		, stock_cache_disk_path(other.stock_cache_disk_path)
+		, modcache_disk_path(other.modcache_disk_path)
+		, stock_cache_size(other.stock_cache_size)
+		, virtual_base_offset(other.virtual_base_offset)
+		, virtual_cache_size(other.virtual_cache_size)
+		, geom(other.geom)
+		, spans(other.spans)
+		, payload_disk_paths(other.payload_disk_paths)
+	{
+		AcquireSRWLockShared(&other.rw_lock);
+		toc_bytes = other.toc_bytes;
+		runtime_cache_size = other.runtime_cache_size;
+		runtime_mod_cache_writes = other.runtime_mod_cache_writes;
+		has_runtime_writes.store(other.has_runtime_writes.load(std::memory_order_acquire), std::memory_order_release);
+		ReleaseSRWLockShared(&other.rw_lock);
+	}
 };
 
 struct Snapshot
@@ -116,6 +162,20 @@ SetFilePointerExFn orig_SetFilePointerEx = nullptr;
 CreateIoCompletionPortFn orig_CreateIoCompletionPort = nullptr;
 ReadFileFn orig_ReadFile = nullptr;
 ReadFileExFn orig_ReadFileEx = nullptr;
+WriteFileFn orig_WriteFile = nullptr;
+WriteFileExFn orig_WriteFileEx = nullptr;
+SetEndOfFileFn orig_SetEndOfFile = nullptr;
+FlushFileBuffersFn orig_FlushFileBuffers = nullptr;
+
+std::uint64_t query_archive_size(const ArchiveState& archive, CacheFileKind kind)
+{
+	AcquireSRWLockShared(&archive.rw_lock);
+	const std::uint64_t sz = (kind == CacheFileKind::Toc)
+		? static_cast<std::uint64_t>(archive.toc_bytes.size())
+		: archive.runtime_cache_size;
+	ReleaseSRWLockShared(&archive.rw_lock);
+	return sz;
+}
 
 std::filesystem::path executable_directory()
 {
@@ -189,6 +249,223 @@ bool read_stock_prefix_direct(
 	::CloseHandle(h);
 	actual_out = total;
 	return ok;
+}
+
+bool write_disk_at_offset(
+	const std::filesystem::path& disk_path,
+	std::uint64_t offset,
+	const std::uint8_t* src,
+	std::size_t len)
+{
+	if (src == nullptr || len == 0) return true;
+	if (disk_path.empty()) return false;
+	HANDLE h = ::CreateFileW(
+		disk_path.c_str(),
+		GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr,
+		OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
+
+	LARGE_INTEGER pos{};
+	pos.QuadPart = static_cast<LONGLONG>(offset);
+	bool ok = ::SetFilePointerEx(h, pos, nullptr, FILE_BEGIN) != FALSE;
+	std::size_t written_total = 0;
+	while (ok && written_total < len)
+	{
+		const DWORD chunk = static_cast<DWORD>((std::min)(len - written_total, static_cast<std::size_t>(16u * 1024u * 1024u)));
+		DWORD wrote = 0;
+		if (!::WriteFile(h, src + written_total, chunk, &wrote, nullptr) || wrote == 0)
+		{
+			ok = false;
+			break;
+		}
+		written_total += wrote;
+	}
+	::CloseHandle(h);
+	return ok;
+}
+
+std::string build_modcache_fingerprint(
+	const VirtualArchiveImage& image,
+	const std::vector<PayloadEntry>& payloads)
+{
+	std::uint64_t h = 14695981039346656037ull;
+	const std::uint64_t modcache_size = image.virtual_cache_size - image.virtual_base_offset;
+	h = fnv1a_64_update(h, &image.virtual_base_offset, sizeof(image.virtual_base_offset));
+	h = fnv1a_64_update(h, &modcache_size, sizeof(modcache_size));
+	for (const auto& span : image.spans)
+	{
+		h = fnv1a_64_update(h, &span.virtual_offset, sizeof(span.virtual_offset));
+		h = fnv1a_64_update(h, &span.payload_size, sizeof(span.payload_size));
+		h = fnv1a_64_update(h, span.virtual_path.data(), span.virtual_path.size());
+		if (span.payload_id < payloads.size() && payloads[span.payload_id].bytes)
+		{
+			const auto& b = *payloads[span.payload_id].bytes;
+			h = fnv1a_64_update(h, b.data(), b.size());
+		}
+	}
+	char hex[17]{};
+	static constexpr char kHex[] = "0123456789abcdef";
+	for (int i = 15; i >= 0; --i)
+	{
+		hex[i] = kHex[h & 0xFu];
+		h >>= 4;
+	}
+	return "modcache-v1:" + std::string(hex) + ":" + std::to_string(modcache_size);
+}
+
+bool materialize_modcache_file(
+	const std::filesystem::path& modcache_dir,
+	const std::string& arch_name,
+	const VirtualArchiveImage& image,
+	const std::vector<PayloadEntry>& payloads,
+	std::filesystem::path& modcache_path_out,
+	bool& reused_out)
+{
+	reused_out = false;
+	std::error_code ec;
+	std::filesystem::create_directories(modcache_dir, ec);
+	if (ec) return false;
+
+	const std::uint64_t modcache_size = (image.virtual_cache_size >= image.virtual_base_offset)
+		? (image.virtual_cache_size - image.virtual_base_offset)
+		: 0ull;
+	if (modcache_size == 0) return false;
+
+	const std::filesystem::path cache_path = modcache_dir / (arch_name + ".modcache");
+	const std::filesystem::path meta_path = modcache_dir / (arch_name + ".modmeta");
+	const std::string expected_meta = build_modcache_fingerprint(image, payloads);
+
+	// Fast reuse if existing ModCache file already matches exact fingerprint & size.
+	if (std::filesystem::is_regular_file(cache_path, ec)
+		&& std::filesystem::file_size(cache_path, ec) == modcache_size
+		&& !ec
+		&& std::filesystem::is_regular_file(meta_path, ec))
+	{
+		std::ifstream meta_in(meta_path, std::ios::binary);
+		std::string existing_meta;
+		if (meta_in && std::getline(meta_in, existing_meta))
+		{
+			while (!existing_meta.empty() && (existing_meta.back() == '\r' || existing_meta.back() == '\n'))
+			{
+				existing_meta.pop_back();
+			}
+			if (existing_meta == expected_meta)
+			{
+				modcache_path_out = cache_path;
+				reused_out = true;
+				return true;
+			}
+		}
+	}
+
+	const std::filesystem::path tmp_path = modcache_dir / (arch_name + ".modcache.tmp");
+	HANDLE h = ::CreateFileW(
+		tmp_path.c_str(),
+		GENERIC_WRITE,
+		0,
+		nullptr,
+		CREATE_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	if (h == INVALID_HANDLE_VALUE) return false;
+
+	// Pre-size file cleanly to modcache_size (gaps between aligned spans stay zero-filled).
+	LARGE_INTEGER end_pos{};
+	end_pos.QuadPart = static_cast<LONGLONG>(modcache_size);
+	bool ok = (::SetFilePointerEx(h, end_pos, nullptr, FILE_BEGIN) != FALSE)
+		&& (::SetEndOfFile(h) != FALSE);
+
+	for (const auto& span : image.spans)
+	{
+		if (!ok) break;
+		if (span.payload_id >= payloads.size() || !payloads[span.payload_id].bytes)
+		{
+			ok = false;
+			break;
+		}
+		const auto& bytes = *payloads[span.payload_id].bytes;
+		const std::uint64_t rel_off = span.virtual_offset - image.virtual_base_offset;
+		LARGE_INTEGER pos{};
+		pos.QuadPart = static_cast<LONGLONG>(rel_off);
+		if (!::SetFilePointerEx(h, pos, nullptr, FILE_BEGIN))
+		{
+			ok = false;
+			break;
+		}
+		std::size_t written = 0;
+		const std::size_t to_write = (std::min)(bytes.size(), static_cast<std::size_t>(span.payload_size));
+		while (written < to_write)
+		{
+			const DWORD chunk = static_cast<DWORD>((std::min)(to_write - written, static_cast<std::size_t>(16u * 1024u * 1024u)));
+			DWORD wrote = 0;
+			if (!::WriteFile(h, bytes.data() + written, chunk, &wrote, nullptr) || wrote == 0)
+			{
+				ok = false;
+				break;
+			}
+			written += wrote;
+		}
+	}
+	::CloseHandle(h);
+
+	if (!ok)
+	{
+		std::filesystem::remove(tmp_path, ec);
+		return false;
+	}
+
+	if (!::MoveFileExW(tmp_path.c_str(), cache_path.c_str(), MOVEFILE_REPLACE_EXISTING))
+	{
+		std::filesystem::remove(tmp_path, ec);
+		return false;
+	}
+
+	std::ofstream meta_out(meta_path, std::ios::binary | std::ios::trunc);
+	if (meta_out)
+	{
+		meta_out << expected_meta << "\n";
+	}
+	modcache_path_out = cache_path;
+	return true;
+}
+
+void prune_stale_modcache_files(
+	const std::filesystem::path& modcache_dir,
+	const std::unordered_set<std::string>& active_archives_lower)
+{
+	std::error_code ec;
+	if (!std::filesystem::exists(modcache_dir, ec) || !std::filesystem::is_directory(modcache_dir, ec))
+	{
+		return;
+	}
+	for (const auto& entry : std::filesystem::directory_iterator(modcache_dir, ec))
+	{
+		if (ec) break;
+		if (!entry.is_regular_file(ec)) continue;
+		const std::string fname = entry.path().filename().string();
+		const std::string lower = ascii_lower_copy(fname);
+		std::string stem;
+		if (lower.size() > 9 && lower.substr(lower.size() - 9) == ".modcache")
+		{
+			stem = lower.substr(0, lower.size() - 9);
+		}
+		else if (lower.size() > 8 && lower.substr(lower.size() - 8) == ".modmeta")
+		{
+			stem = lower.substr(0, lower.size() - 8);
+		}
+		else
+		{
+			continue;
+		}
+		if (active_archives_lower.find(stem) == active_archives_lower.end())
+		{
+			std::filesystem::remove(entry.path(), ec);
+		}
+	}
 }
 
 BOOL complete_virtual_read(
@@ -294,22 +571,36 @@ HANDLE WINAPI hook_CreateFileW(
 	DWORD dwFlagsAndAttributes,
 	HANDLE hTemplateFile)
 {
-	const HANDLE h = orig_CreateFileW(
-		lpFileName, dwDesiredAccess, dwShareMode, lpSecurityAttributes,
-		dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
-	if (h == INVALID_HANDLE_VALUE || lpFileName == nullptr) return h;
-
 	std::string archive_lower;
 	CacheFileKind kind = CacheFileKind::None;
-	if (!parse_cache_windows_path(std::wstring_view(lpFileName), archive_lower, kind))
+	const bool is_overlaid_archive = (lpFileName != nullptr)
+		&& parse_cache_windows_path(std::wstring_view(lpFileName), archive_lower, kind)
+		&& static_cast<bool>(lookup_archive(archive_lower));
+
+	DWORD effective_access = dwDesiredAccess;
+	DWORD effective_share = dwShareMode;
+	DWORD effective_disposition = dwCreationDisposition;
+	if (is_overlaid_archive)
 	{
-		return h;
+		// Physically guarantee stock Cache.Windows/*.toc and *.cache files can never be
+		// overwritten or truncated on disk while our virtual overlay is active.
+		constexpr DWORD kWriteMask =
+			GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA
+			| FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER;
+		effective_access = (dwDesiredAccess & ~kWriteMask) | GENERIC_READ;
+		effective_share = dwShareMode | FILE_SHARE_READ | FILE_SHARE_WRITE;
+		if (effective_disposition == CREATE_ALWAYS
+			|| effective_disposition == TRUNCATE_EXISTING
+			|| effective_disposition == CREATE_NEW)
+		{
+			effective_disposition = OPEN_EXISTING;
+		}
 	}
 
-	if (!lookup_archive(archive_lower))
-	{
-		return h;
-	}
+	const HANDLE h = orig_CreateFileW(
+		lpFileName, effective_access, effective_share, lpSecurityAttributes,
+		effective_disposition, dwFlagsAndAttributes, hTemplateFile);
+	if (h == INVALID_HANDLE_VALUE || !is_overlaid_archive) return h;
 
 	TrackedHandle entry;
 	entry.kind = kind;
@@ -380,9 +671,7 @@ BOOL WINAPI hook_GetFileSizeEx(HANDLE hFile, PLARGE_INTEGER lpFileSize)
 	{
 		if (const auto archive = lookup_archive(entry.archive_lower))
 		{
-			const std::uint64_t sz = (entry.kind == CacheFileKind::Toc)
-				? static_cast<std::uint64_t>(archive->virtual_toc->size())
-				: archive->virtual_cache_size;
+			const std::uint64_t sz = query_archive_size(*archive, entry.kind);
 			lpFileSize->QuadPart = static_cast<LONGLONG>(sz);
 			SetLastError(ERROR_SUCCESS);
 			return TRUE;
@@ -403,9 +692,7 @@ BOOL WINAPI hook_GetFileInformationByHandle(
 	{
 		if (const auto archive = lookup_archive(entry.archive_lower))
 		{
-			const std::uint64_t sz = (entry.kind == CacheFileKind::Toc)
-				? static_cast<std::uint64_t>(archive->virtual_toc->size())
-				: archive->virtual_cache_size;
+			const std::uint64_t sz = query_archive_size(*archive, entry.kind);
 			lpFileInformation->nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFull);
 			lpFileInformation->nFileSizeHigh = static_cast<DWORD>(sz >> 32);
 		}
@@ -433,9 +720,7 @@ BOOL WINAPI hook_GetFileAttributesExW(
 	}
 	if (const auto archive = lookup_archive(archive_lower))
 	{
-		const std::uint64_t sz = (kind == CacheFileKind::Toc)
-			? static_cast<std::uint64_t>(archive->virtual_toc->size())
-			: archive->virtual_cache_size;
+		const std::uint64_t sz = query_archive_size(*archive, kind);
 		auto* info = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInformation);
 		info->nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFull);
 		info->nFileSizeHigh = static_cast<DWORD>(sz >> 32);
@@ -460,9 +745,7 @@ BOOL WINAPI hook_SetFilePointerEx(
 		return orig_SetFilePointerEx(hFile, liDistanceToMove, lpNewFilePointer, dwMoveMethod);
 	}
 
-	const std::uint64_t virtual_size = (entry.kind == CacheFileKind::Toc)
-		? static_cast<std::uint64_t>(archive->virtual_toc->size())
-		: archive->virtual_cache_size;
+	const std::uint64_t virtual_size = query_archive_size(*archive, entry.kind);
 
 	std::int64_t base = 0;
 	if (dwMoveMethod == FILE_BEGIN) base = 0;
@@ -526,8 +809,9 @@ BOOL handle_tracked_read(
 	if (entry.kind == CacheFileKind::Toc)
 	{
 		handled = true;
-		const auto& toc = *archive->virtual_toc;
 		DWORD copied = 0;
+		AcquireSRWLockShared(&archive->rw_lock);
+		const auto& toc = archive->toc_bytes;
 		if (lpBuffer != nullptr && read_offset < toc.size() && nNumberOfBytesToRead > 0)
 		{
 			const std::size_t avail = toc.size() - static_cast<std::size_t>(read_offset);
@@ -535,6 +819,7 @@ BOOL handle_tracked_read(
 				static_cast<std::size_t>(nNumberOfBytesToRead), avail));
 			std::memcpy(lpBuffer, toc.data() + read_offset, copied);
 		}
+		ReleaseSRWLockShared(&archive->rw_lock);
 		return complete_virtual_read(
 			hFile, entry.overlapped, entry.iocp_handle, entry.completion_key,
 			lpOverlapped, lpNumberOfBytesRead, lpCompletionRoutine, read_offset, copied);
@@ -542,9 +827,10 @@ BOOL handle_tracked_read(
 
 	// CacheFileKind::Cache
 	const std::uint64_t req_end = read_offset + static_cast<std::uint64_t>(nNumberOfBytesToRead);
+	const bool has_writes = archive->has_runtime_writes.load(std::memory_order_acquire);
 
-	// Hot fast path: 99.99% of stock reads lie strictly inside [0, stock_cache_size].
-	if (req_end <= archive->stock_cache_size)
+	// Hot fast path: 99.99% of stock reads lie strictly inside [0, stock_cache_size] with no runtime writes.
+	if (req_end <= archive->stock_cache_size && !has_writes)
 	{
 		return FALSE; // handled == false -> caller passes straight through to OS ReadFile
 	}
@@ -552,65 +838,90 @@ BOOL handle_tracked_read(
 	handled = true;
 	auto* dst = static_cast<std::uint8_t*>(lpBuffer);
 	DWORD total_copied = 0;
+	const std::uint64_t effective_cache_size = has_writes
+		? query_archive_size(*archive, CacheFileKind::Cache)
+		: archive->virtual_cache_size;
 
-	if (dst != nullptr && nNumberOfBytesToRead > 0 && read_offset < archive->virtual_cache_size)
+	if (dst != nullptr && nNumberOfBytesToRead > 0 && read_offset < effective_cache_size)
 	{
-		const std::uint64_t clamped_end = (std::min)(req_end, archive->virtual_cache_size);
+		const std::uint64_t clamped_end = (std::min)(req_end, effective_cache_size);
 		const std::size_t total_len = static_cast<std::size_t>(clamped_end - read_offset);
+		std::memset(dst, 0, total_len);
 
-		if (read_offset >= archive->stock_cache_size)
+		// 1. Stock prefix [read_offset, min(clamped_end, stock_cache_size))
+		if (read_offset < archive->stock_cache_size)
 		{
-			// Pure virtual overlay read.
-			const std::size_t got = read_virtual_cache_region(
-				archive->spans,
-				archive->virtual_cache_size,
-				read_offset,
-				dst,
-				total_len,
-				[&](std::size_t payload_id) -> std::span<const std::uint8_t>
-				{
-					if (payload_id >= archive->payloads.size() || !archive->payloads[payload_id].bytes)
-					{
-						return {};
-					}
-					const auto& vec = *archive->payloads[payload_id].bytes;
-					return std::span<const std::uint8_t>(vec.data(), vec.size());
-				});
-			total_copied = static_cast<DWORD>(got);
-		}
-		else
-		{
-			// Rare sector-aligned read straddling stock_cache_size:
-			// fill [read_offset, stock_cache_size) from real file + [stock_cache_size, clamped_end) from virtual region.
-			const std::size_t prefix_len = static_cast<std::size_t>(archive->stock_cache_size - read_offset);
+			const std::size_t prefix_len = static_cast<std::size_t>(
+				(std::min)(clamped_end, archive->stock_cache_size) - read_offset);
 			std::size_t prefix_got = 0;
 			if (!read_stock_prefix_direct(archive->stock_cache_disk_path, read_offset, dst, prefix_len, prefix_got))
 			{
 				SetLastError(ERROR_READ_FAULT);
 				return FALSE;
 			}
-			if (prefix_got < prefix_len)
-			{
-				std::memset(dst + prefix_got, 0, prefix_len - prefix_got);
-			}
-			const std::size_t suffix_len = total_len - prefix_len;
-			const std::size_t suffix_got = read_virtual_cache_region(
-				archive->spans,
-				archive->virtual_cache_size,
-				archive->stock_cache_size,
-				dst + prefix_len,
-				suffix_len,
-				[&](std::size_t payload_id) -> std::span<const std::uint8_t>
-				{
-					if (payload_id >= archive->payloads.size() || !archive->payloads[payload_id].bytes)
-					{
-						return {};
-					}
-					const auto& vec = *archive->payloads[payload_id].bytes;
-					return std::span<const std::uint8_t>(vec.data(), vec.size());
-				});
-			total_copied = static_cast<DWORD>(prefix_len + suffix_got);
 		}
+
+		// 2. Virtual mod extension region [virtual_base_offset, virtual_cache_size):
+		// streamed directly from the separate disk-backed OpenWF/ModCache/<Archive>.modcache file.
+		{
+			std::size_t mod_dst_off = 0;
+			std::uint64_t mod_file_off = 0;
+			std::size_t mod_len = 0;
+			if (compute_modcache_read_slice(
+				archive->virtual_base_offset,
+				archive->virtual_cache_size,
+				read_offset,
+				clamped_end,
+				mod_dst_off,
+				mod_file_off,
+				mod_len))
+			{
+				std::size_t mod_got = 0;
+				if (!read_stock_prefix_direct(
+					archive->modcache_disk_path, mod_file_off, dst + mod_dst_off, mod_len, mod_got))
+				{
+					SetLastError(ERROR_READ_FAULT);
+					return FALSE;
+				}
+			}
+		}
+
+		// 3. Streamed stock suffix >= virtual_cache_size: persisted directly on disk at (off - cache_delta)
+		if (clamped_end > archive->virtual_cache_size)
+		{
+			const std::uint64_t stream_start = (std::max)(read_offset, archive->virtual_cache_size);
+			const std::size_t dst_off = static_cast<std::size_t>(stream_start - read_offset);
+			const std::size_t stream_len = static_cast<std::size_t>(clamped_end - stream_start);
+			const std::uint64_t disk_off = stream_start - archive->geom.cache_delta();
+			std::size_t stream_got = 0;
+			if (!read_stock_prefix_direct(archive->stock_cache_disk_path, disk_off, dst + dst_off, stream_len, stream_got))
+			{
+				SetLastError(ERROR_READ_FAULT);
+				return FALSE;
+			}
+		}
+
+		// 4. Any RAM-only writes that targeted the virtual mod gap [stock_cache_size, virtual_cache_size)
+		if (has_writes && clamped_end > archive->stock_cache_size && read_offset < archive->virtual_cache_size)
+		{
+			AcquireSRWLockShared(&archive->rw_lock);
+			for (const auto& w : archive->runtime_mod_cache_writes)
+			{
+				const std::uint64_t w_end = w.offset + static_cast<std::uint64_t>(w.bytes.size());
+				const std::uint64_t ov_start = (std::max)(read_offset, w.offset);
+				const std::uint64_t ov_end = (std::min)(clamped_end, w_end);
+				if (ov_end > ov_start)
+				{
+					const std::size_t dst_off = static_cast<std::size_t>(ov_start - read_offset);
+					const std::size_t src_off = static_cast<std::size_t>(ov_start - w.offset);
+					const std::size_t len = static_cast<std::size_t>(ov_end - ov_start);
+					std::memcpy(dst + dst_off, w.bytes.data() + src_off, len);
+				}
+			}
+			ReleaseSRWLockShared(&archive->rw_lock);
+		}
+
+		total_copied = static_cast<DWORD>(total_len);
 	}
 
 	return complete_virtual_read(
@@ -665,6 +976,194 @@ BOOL WINAPI hook_ReadFileEx(
 	return orig_ReadFileEx(hFile, lpBuffer, nNumberOfBytesToRead, lpOverlapped, lpCompletionRoutine);
 }
 
+BOOL handle_tracked_write(
+	HANDLE hFile,
+	LPCVOID lpBuffer,
+	DWORD nNumberOfBytesToWrite,
+	LPDWORD lpNumberOfBytesWritten,
+	LPOVERLAPPED lpOverlapped,
+	LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine,
+	bool& handled)
+{
+	handled = false;
+	TrackedHandle entry;
+	if (!lookup_tracked_handle(hFile, entry)) return FALSE;
+	const auto archive = lookup_archive(entry.archive_lower);
+	if (!archive) return FALSE;
+
+	handled = true;
+	const std::uint64_t write_offset = (lpOverlapped != nullptr)
+		? ((static_cast<std::uint64_t>(lpOverlapped->OffsetHigh) << 32)
+			| static_cast<std::uint64_t>(lpOverlapped->Offset))
+		: entry.file_pointer;
+
+	if (lpBuffer != nullptr && nNumberOfBytesToWrite > 0)
+	{
+		const auto* src = static_cast<const std::uint8_t*>(lpBuffer);
+		AcquireSRWLockExclusive(&archive->rw_lock);
+		if (entry.kind == CacheFileKind::Toc)
+		{
+			const std::uint64_t end_pos = write_offset + static_cast<std::uint64_t>(nNumberOfBytesToWrite);
+			if (end_pos <= static_cast<std::uint64_t>(512u * 1024u * 1024u))
+			{
+				if (end_pos > archive->toc_bytes.size())
+				{
+					archive->toc_bytes.resize(static_cast<std::size_t>(end_pos), 0);
+				}
+				std::memcpy(archive->toc_bytes.data() + write_offset, src, nNumberOfBytesToWrite);
+
+				// Persist any complete touched stock/streamed 96-byte TOC records to real disk
+				// with translated cache_offset & parent_dir. Bytes 0..7 (header) and mod slots
+				// are strictly excluded by translate_toc_record_for_disk.
+				if (end_pos > sizeof(TocHeader))
+				{
+					const std::uint64_t body_start = (write_offset > sizeof(TocHeader))
+						? (write_offset - sizeof(TocHeader))
+						: 0ull;
+					const std::uint64_t body_end = end_pos - sizeof(TocHeader);
+					const std::size_t first_idx = static_cast<std::size_t>(body_start / sizeof(TocDiskEntry));
+					const std::size_t last_idx = static_cast<std::size_t>((body_end - 1ull) / sizeof(TocDiskEntry));
+					for (std::size_t idx = first_idx; idx <= last_idx; ++idx)
+					{
+						const std::size_t byte_pos = sizeof(TocHeader) + idx * sizeof(TocDiskEntry);
+						if (byte_pos + sizeof(TocDiskEntry) > archive->toc_bytes.size()) break;
+						TocDiskEntry raw_entry{};
+						std::memcpy(&raw_entry, archive->toc_bytes.data() + byte_pos, sizeof(TocDiskEntry));
+						std::uint64_t disk_off = 0;
+						TocDiskEntry disk_entry{};
+						if (translate_toc_record_for_disk(archive->geom, idx, raw_entry, disk_off, disk_entry))
+						{
+							(void)write_disk_at_offset(
+								archive->stock_toc_disk_path,
+								disk_off,
+								reinterpret_cast<const std::uint8_t*>(&disk_entry),
+								sizeof(TocDiskEntry));
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			DiskCacheSegment disk_segs[2]{};
+			std::size_t disk_seg_count = 0;
+			bool touches_mod_region = false;
+			split_cache_write_for_disk(
+				archive->geom,
+				write_offset,
+				static_cast<std::size_t>(nNumberOfBytesToWrite),
+				disk_segs,
+				disk_seg_count,
+				touches_mod_region);
+
+			for (std::size_t i = 0; i < disk_seg_count; ++i)
+			{
+				(void)write_disk_at_offset(
+					archive->stock_cache_disk_path,
+					disk_segs[i].disk_offset,
+					src + disk_segs[i].src_offset,
+					disk_segs[i].length);
+			}
+
+			if (touches_mod_region)
+			{
+				const std::uint64_t mod_start = (std::max)(write_offset, archive->stock_cache_size);
+				const std::uint64_t mod_end = (std::min)(
+					write_offset + static_cast<std::uint64_t>(nNumberOfBytesToWrite),
+					archive->virtual_cache_size);
+				if (mod_end > mod_start)
+				{
+					RuntimeWriteSpan span;
+					span.offset = mod_start;
+					const std::size_t src_off = static_cast<std::size_t>(mod_start - write_offset);
+					const std::size_t len = static_cast<std::size_t>(mod_end - mod_start);
+					span.bytes.assign(src + src_off, src + src_off + len);
+					archive->runtime_mod_cache_writes.push_back(std::move(span));
+				}
+			}
+
+			const std::uint64_t end_pos = write_offset + static_cast<std::uint64_t>(nNumberOfBytesToWrite);
+			if (end_pos > archive->runtime_cache_size)
+			{
+				archive->runtime_cache_size = end_pos;
+			}
+			archive->has_runtime_writes.store(true, std::memory_order_release);
+		}
+		ReleaseSRWLockExclusive(&archive->rw_lock);
+	}
+
+	return complete_virtual_read(
+		hFile, entry.overlapped, entry.iocp_handle, entry.completion_key,
+		lpOverlapped, lpNumberOfBytesWritten, lpCompletionRoutine, write_offset, nNumberOfBytesToWrite);
+}
+
+BOOL WINAPI hook_WriteFile(
+	HANDLE hFile,
+	LPCVOID lpBuffer,
+	DWORD nNumberOfBytesToWrite,
+	LPDWORD lpNumberOfBytesWritten,
+	LPOVERLAPPED lpOverlapped)
+{
+	bool handled = false;
+	const BOOL virtual_res = handle_tracked_write(
+		hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped, nullptr, handled);
+	if (handled) return virtual_res;
+	return orig_WriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped);
+}
+
+BOOL WINAPI hook_WriteFileEx(
+	HANDLE hFile,
+	LPCVOID lpBuffer,
+	DWORD nNumberOfBytesToWrite,
+	LPOVERLAPPED lpOverlapped,
+	LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)
+{
+	bool handled = false;
+	const BOOL virtual_res = handle_tracked_write(
+		hFile, lpBuffer, nNumberOfBytesToWrite, nullptr, lpOverlapped, lpCompletionRoutine, handled);
+	if (handled) return virtual_res;
+	return orig_WriteFileEx(hFile, lpBuffer, nNumberOfBytesToWrite, lpOverlapped, lpCompletionRoutine);
+}
+
+BOOL WINAPI hook_SetEndOfFile(HANDLE hFile)
+{
+	TrackedHandle entry;
+	if (lookup_tracked_handle(hFile, entry))
+	{
+		if (const auto archive = lookup_archive(entry.archive_lower))
+		{
+			AcquireSRWLockExclusive(&archive->rw_lock);
+			if (entry.kind == CacheFileKind::Toc)
+			{
+				if (entry.file_pointer <= static_cast<std::uint64_t>(512u * 1024u * 1024u))
+				{
+					archive->toc_bytes.resize(static_cast<std::size_t>(entry.file_pointer), 0);
+				}
+			}
+			else
+			{
+				archive->runtime_cache_size = entry.file_pointer;
+				archive->has_runtime_writes.store(true, std::memory_order_release);
+			}
+			ReleaseSRWLockExclusive(&archive->rw_lock);
+			SetLastError(ERROR_SUCCESS);
+			return TRUE;
+		}
+	}
+	return orig_SetEndOfFile(hFile);
+}
+
+BOOL WINAPI hook_FlushFileBuffers(HANDLE hFile)
+{
+	TrackedHandle entry;
+	if (lookup_tracked_handle(hFile, entry))
+	{
+		SetLastError(ERROR_SUCCESS);
+		return TRUE;
+	}
+	return orig_FlushFileBuffers(hFile);
+}
+
 bool patch_kernel32_iat_slots(std::vector<PatchedIatSlot>& patched_out)
 {
 	patched_out.clear();
@@ -697,6 +1196,10 @@ bool patch_kernel32_iat_slots(std::vector<PatchedIatSlot>& patched_out)
 		{ "CreateIoCompletionPort", reinterpret_cast<void*>(&hook_CreateIoCompletionPort), reinterpret_cast<void**>(&orig_CreateIoCompletionPort), false },
 		{ "ReadFile", reinterpret_cast<void*>(&hook_ReadFile), reinterpret_cast<void**>(&orig_ReadFile), false },
 		{ "ReadFileEx", reinterpret_cast<void*>(&hook_ReadFileEx), reinterpret_cast<void**>(&orig_ReadFileEx), false },
+		{ "WriteFile", reinterpret_cast<void*>(&hook_WriteFile), reinterpret_cast<void**>(&orig_WriteFile), false },
+		{ "WriteFileEx", reinterpret_cast<void*>(&hook_WriteFileEx), reinterpret_cast<void**>(&orig_WriteFileEx), false },
+		{ "SetEndOfFile", reinterpret_cast<void*>(&hook_SetEndOfFile), reinterpret_cast<void**>(&orig_SetEndOfFile), false },
+		{ "FlushFileBuffers", reinterpret_cast<void*>(&hook_FlushFileBuffers), reinterpret_cast<void**>(&orig_FlushFileBuffers), false },
 	};
 
 	auto rollback = [&]()
@@ -1265,7 +1768,88 @@ InitialiseResult initialise()
 		return InitialiseResult::Disabled;
 	}
 
-	if (!custom_types.empty() && discovered.find("h.misc") == discovered.end())
+	std::vector<std::string> custom_store_items;
+	for (const auto& t : custom_types)
+	{
+		if (products_manifest_merge::is_custom_store_item_type(t))
+		{
+			custom_store_items.push_back(t.full_path);
+		}
+	}
+
+	// Collect all H.*/B.*/F.* custom & replacement assets so every new/replaced virtual asset is
+	// registered in H.Misc:/B.Cache.Windows.bin (the Evolution Engine cache manifest).
+	std::vector<cache_manifest_merge::CustomManifestEntry> custom_manifest_entries;
+	{
+		struct PendingManifestAsset
+		{
+			std::string virtual_path;
+			std::array<std::uint8_t, 16> hash16{};
+			bool has_h = false;
+			bool has_b = false;
+			bool has_f = false;
+			std::uint64_t total_size = 0;
+		};
+		std::unordered_map<std::string, PendingManifestAsset> by_vpath;
+		for (const auto& [arch_lower, assets] : discovered)
+		{
+			if (arch_lower.size() < 3 || arch_lower[1] != '.') continue;
+			const char tier = arch_lower[0];
+			if (tier != 'h' && tier != 'b' && tier != 'f') continue;
+			for (const auto& asset : assets)
+			{
+				if (ascii_iequals(asset.virtual_path, "/Packages.bin")
+					|| ascii_iequals(asset.virtual_path, "/H.Cache.bin")
+					|| ascii_iequals(asset.virtual_path, "/B.Cache.Windows.bin")
+					|| ascii_iequals(asset.virtual_path, "/Dependancies.bin"))
+				{
+					continue;
+				}
+				std::error_code fsz_ec;
+				const std::uint64_t fsz = std::filesystem::file_size(asset.disk_path, fsz_ec);
+				if (fsz_ec) continue;
+
+				const std::string vlower = ascii_lower_copy(asset.virtual_path);
+				auto& rec = by_vpath[vlower];
+				if (rec.virtual_path.empty()) rec.virtual_path = asset.virtual_path;
+				rec.total_size += fsz;
+				if (tier == 'h' && fsz >= 16)
+				{
+					std::ifstream hf(asset.disk_path, std::ios::binary);
+					if (hf.read(reinterpret_cast<char*>(rec.hash16.data()), 16))
+					{
+						rec.has_h = true;
+						rec.virtual_path = asset.virtual_path;
+					}
+				}
+				else if (tier == 'b')
+				{
+					rec.has_b = true;
+				}
+				else if (tier == 'f')
+				{
+					rec.has_f = true;
+				}
+			}
+		}
+		custom_manifest_entries.reserve(by_vpath.size());
+		for (const auto& [k, rec] : by_vpath)
+		{
+			(void)k;
+			if (!rec.has_h) continue;
+			cache_manifest_merge::CustomManifestEntry e;
+			e.virtual_path = rec.virtual_path;
+			e.hash16 = rec.hash16;
+			e.has_h = true;
+			e.has_b = rec.has_b;
+			e.has_f = rec.has_f;
+			e.total_size = rec.total_size;
+			custom_manifest_entries.push_back(std::move(e));
+		}
+	}
+
+	const bool need_h_misc_archive = (!custom_types.empty() || !custom_manifest_entries.empty());
+	if (need_h_misc_archive && discovered.find("h.misc") == discovered.end())
 	{
 		std::error_code hm_ec;
 		if (std::filesystem::is_regular_file(cache_windows / L"H.Misc.toc", hm_ec) && !hm_ec
@@ -1275,8 +1859,24 @@ InitialiseResult initialise()
 		}
 		else
 		{
-			config::error("RENOVICE content overlay cannot merge .type files: Cache.Windows/H.Misc.{toc,cache} missing");
+			config::error("RENOVICE content overlay cannot merge Packages.bin/CacheManifest: Cache.Windows/H.Misc.{toc,cache} missing");
 			custom_types.clear();
+			custom_manifest_entries.clear();
+		}
+	}
+
+	if (!custom_store_items.empty() && discovered.find("h.animretarget") == discovered.end())
+	{
+		std::error_code ar_ec;
+		if (std::filesystem::is_regular_file(cache_windows / L"H.AnimRetarget.toc", ar_ec) && !ar_ec
+			&& std::filesystem::is_regular_file(cache_windows / L"H.AnimRetarget.cache", ar_ec) && !ar_ec)
+		{
+			discovered.emplace("h.animretarget", std::vector<DiscoveredDiskAsset>{});
+		}
+		else
+		{
+			config::error("RENOVICE content overlay cannot merge ProductsManifest: Cache.Windows/H.AnimRetarget.{toc,cache} missing");
+			custom_store_items.clear();
 		}
 	}
 
@@ -1284,8 +1884,12 @@ InitialiseResult initialise()
 	for (auto& [arch_lower, assets] : discovered)
 	{
 		const bool is_h_misc_merge = (arch_lower == "h.misc" && !custom_types.empty());
-		if (assets.empty() && !is_h_misc_merge) continue;
-		const std::string arch_name = assets.empty() ? std::string("H.Misc") : assets.front().archive_name;
+		const bool is_h_misc_manifest_merge = (arch_lower == "h.misc" && !custom_manifest_entries.empty());
+		const bool is_h_animretarget_merge = (arch_lower == "h.animretarget" && !custom_store_items.empty());
+		if (assets.empty() && !is_h_misc_merge && !is_h_misc_manifest_merge && !is_h_animretarget_merge) continue;
+		const std::string arch_name = !assets.empty()
+			? assets.front().archive_name
+			: ((is_h_misc_merge || is_h_misc_manifest_merge) ? std::string("H.Misc") : std::string("H.AnimRetarget"));
 		const auto stock_toc_path = cache_windows / (arch_name + ".toc");
 		const auto stock_cache_path = cache_windows / (arch_name + ".cache");
 
@@ -1305,10 +1909,16 @@ InitialiseResult initialise()
 
 		std::vector<PayloadEntry> payloads;
 		std::vector<OverlayRequest> requests;
-		payloads.reserve(assets.size() + (is_h_misc_merge ? 1u : 0u));
-		requests.reserve(assets.size() + (is_h_misc_merge ? 1u : 0u));
+		const std::size_t extra_synth =
+			(is_h_misc_merge ? 1u : 0u)
+			+ (is_h_misc_manifest_merge ? 1u : 0u)
+			+ (is_h_animretarget_merge ? 1u : 0u);
+		payloads.reserve(assets.size() + extra_synth);
+		requests.reserve(assets.size() + extra_synth);
 
 		bool has_explicit_packages_bin = false;
+		bool has_explicit_cache_manifest = false;
+		bool has_explicit_products_manifest = false;
 		for (const auto& asset : assets)
 		{
 			std::vector<std::uint8_t> file_bytes;
@@ -1320,6 +1930,14 @@ InitialiseResult initialise()
 			if (ascii_iequals(asset.virtual_path, "/Packages.bin"))
 			{
 				has_explicit_packages_bin = true;
+			}
+			if (ascii_iequals(asset.virtual_path, cache_manifest_merge::kCacheManifestVirtualPath))
+			{
+				has_explicit_cache_manifest = true;
+			}
+			if (ascii_iequals(asset.virtual_path, products_manifest_merge::kProductsManifestVirtualPath))
+			{
+				has_explicit_products_manifest = true;
 			}
 			const std::size_t pid = payloads.size();
 			const std::uint32_t sz = static_cast<std::uint32_t>(file_bytes.size());
@@ -1414,9 +2032,189 @@ InitialiseResult initialise()
 							});
 							config::info("RENOVICE Packages.bin merger staged custom types="
 								+ std::to_string(report.added_type_count)
-								+ " dirs=+" + std::to_string(report.added_dir_block_count)
+								+ " merged_dirs=" + std::to_string(report.merged_existing_dir_count)
+								+ " new_dirs=+" + std::to_string(report.added_dir_block_count)
 								+ " texts=+" + std::to_string(report.added_text_count)
 								+ " (" + std::to_string(stock_packages.size())
+								+ " -> " + std::to_string(merged_sz) + " bytes)");
+						}
+					}
+				}
+			}
+		}
+
+		if (is_h_misc_manifest_merge && !has_explicit_cache_manifest)
+		{
+			packages_merge::StockTocEntryInfo cm_info;
+			std::string cm_err;
+			if (!packages_merge::find_live_stock_toc_entry(
+				stock_toc_bytes, cache_manifest_merge::kCacheManifestVirtualPath, cm_info, cm_err))
+			{
+				config::error("RENOVICE CacheManifest merger failed locating stock B.Cache.Windows.bin: " + cm_err);
+			}
+			else
+			{
+				std::vector<std::uint8_t> comp_blob(cm_info.comp_len);
+				std::size_t got_comp = 0;
+				if (!read_stock_prefix_direct(
+					stock_cache_path, cm_info.cache_offset, comp_blob.data(), comp_blob.size(), got_comp)
+					|| got_comp != comp_blob.size())
+				{
+					config::error("RENOVICE CacheManifest merger failed reading stock B.Cache.Windows.bin from H.Misc.cache");
+				}
+				else
+				{
+					HMODULE fallback_oodle_dll = nullptr;
+					const OodleLzDecompressFn oodle_fn = resolve_oodle_decompress(exe_dir, fallback_oodle_dll);
+					std::vector<std::uint8_t> stock_cm;
+					const bool dec_ok = packages_merge::decompress_cache_blob(
+						comp_blob,
+						cm_info.raw_len,
+						stock_cm,
+						[&](const std::uint8_t* src, std::size_t src_len, std::uint8_t* dst, std::size_t dst_len) -> bool
+						{
+							if (oodle_fn == nullptr) return false;
+							const std::intptr_t res = oodle_fn(
+								src, src_len, dst, dst_len,
+								1, 0, 0,
+								nullptr, 0,
+								nullptr, nullptr,
+								nullptr, 0,
+								3);
+							return res >= 0 && static_cast<std::size_t>(res) == dst_len;
+						},
+						cm_err);
+					if (fallback_oodle_dll != nullptr)
+					{
+						FreeLibrary(fallback_oodle_dll);
+					}
+
+					if (!dec_ok)
+					{
+						config::error("RENOVICE CacheManifest merger failed decompressing stock B.Cache.Windows.bin: "
+							+ cm_err + (oodle_fn == nullptr ? " (OodleLZ_Decompress not resolved)" : ""));
+					}
+					else
+					{
+						std::vector<std::uint8_t> merged_cm;
+						cache_manifest_merge::CacheManifestMergeReport cm_rep;
+						if (!cache_manifest_merge::merge_entries_into_cache_manifest(
+							stock_cm, custom_manifest_entries, merged_cm, cm_rep, cm_err))
+						{
+							config::error("RENOVICE CacheManifest merger failed closed: " + cm_err);
+						}
+						else if (merged_cm.size() > static_cast<std::size_t>(INT32_MAX))
+						{
+							config::error("RENOVICE CacheManifest merger output exceeds 2 GiB TOC limit");
+						}
+						else if (cm_rep.added_entry_count > 0 || cm_rep.updated_entry_count > 0)
+						{
+							const std::size_t pid = payloads.size();
+							const std::uint32_t merged_sz = static_cast<std::uint32_t>(merged_cm.size());
+							payloads.push_back(PayloadEntry{
+								std::filesystem::path{}, // in-memory synthesized payload
+								std::make_shared<const std::vector<std::uint8_t>>(std::move(merged_cm)),
+							});
+							requests.push_back(OverlayRequest{
+								std::string(cache_manifest_merge::kCacheManifestVirtualPath),
+								OverlayMode::ReplaceExisting,
+								merged_sz,
+								pid,
+							});
+							config::info("RENOVICE CacheManifest merger staged entries=+"
+								+ std::to_string(cm_rep.added_entry_count)
+								+ " updated=" + std::to_string(cm_rep.updated_entry_count)
+								+ " (stock=" + std::to_string(cm_rep.stock_entry_count)
+								+ ", " + std::to_string(stock_cm.size())
+								+ " -> " + std::to_string(merged_sz) + " bytes)");
+						}
+					}
+				}
+			}
+		}
+
+		if (is_h_animretarget_merge && !has_explicit_products_manifest)
+		{
+			packages_merge::StockTocEntryInfo pm_info;
+			std::string pm_err;
+			if (!packages_merge::find_live_stock_toc_entry(
+				stock_toc_bytes, products_manifest_merge::kProductsManifestVirtualPath, pm_info, pm_err))
+			{
+				config::error("RENOVICE ProductsManifest merger failed locating stock ProductsManifest: " + pm_err);
+			}
+			else
+			{
+				std::vector<std::uint8_t> comp_blob(pm_info.comp_len);
+				std::size_t got_comp = 0;
+				if (!read_stock_prefix_direct(
+					stock_cache_path, pm_info.cache_offset, comp_blob.data(), comp_blob.size(), got_comp)
+					|| got_comp != comp_blob.size())
+				{
+					config::error("RENOVICE ProductsManifest merger failed reading stock ProductsManifest from H.AnimRetarget.cache");
+				}
+				else
+				{
+					HMODULE fallback_oodle_dll = nullptr;
+					const OodleLzDecompressFn oodle_fn = resolve_oodle_decompress(exe_dir, fallback_oodle_dll);
+					std::vector<std::uint8_t> stock_pm;
+					const bool dec_ok = packages_merge::decompress_cache_blob(
+						comp_blob,
+						pm_info.raw_len,
+						stock_pm,
+						[&](const std::uint8_t* src, std::size_t src_len, std::uint8_t* dst, std::size_t dst_len) -> bool
+						{
+							if (oodle_fn == nullptr) return false;
+							const std::intptr_t res = oodle_fn(
+								src, src_len, dst, dst_len,
+								1, 0, 0,
+								nullptr, 0,
+								nullptr, nullptr,
+								nullptr, 0,
+								3);
+							return res >= 0 && static_cast<std::size_t>(res) == dst_len;
+						},
+						pm_err);
+					if (fallback_oodle_dll != nullptr)
+					{
+						FreeLibrary(fallback_oodle_dll);
+					}
+
+					if (!dec_ok)
+					{
+						config::error("RENOVICE ProductsManifest merger failed decompressing stock ProductsManifest: "
+							+ pm_err + (oodle_fn == nullptr ? " (OodleLZ_Decompress not resolved)" : ""));
+					}
+					else
+					{
+						std::vector<std::uint8_t> merged_pm;
+						products_manifest_merge::ProductsManifestMergeReport pm_rep;
+						if (!products_manifest_merge::merge_store_items_into_products_manifest(
+							stock_pm, custom_store_items, merged_pm, pm_rep, pm_err))
+						{
+							config::error("RENOVICE ProductsManifest merger failed closed: " + pm_err);
+						}
+						else if (merged_pm.size() > static_cast<std::size_t>(INT32_MAX))
+						{
+							config::error("RENOVICE ProductsManifest merger output exceeds 2 GiB TOC limit");
+						}
+						else if (pm_rep.added_item_count > 0)
+						{
+							const std::size_t pid = payloads.size();
+							const std::uint32_t merged_sz = static_cast<std::uint32_t>(merged_pm.size());
+							payloads.push_back(PayloadEntry{
+								std::filesystem::path{}, // in-memory synthesized payload
+								std::make_shared<const std::vector<std::uint8_t>>(std::move(merged_pm)),
+							});
+							requests.push_back(OverlayRequest{
+								std::string(products_manifest_merge::kProductsManifestVirtualPath),
+								OverlayMode::ReplaceExisting,
+								merged_sz,
+								pid,
+							});
+							config::info("RENOVICE ProductsManifest merger staged custom StoreItems=+"
+								+ std::to_string(pm_rep.added_item_count)
+								+ " (existing=" + std::to_string(pm_rep.existing_item_count)
+								+ ", " + std::to_string(stock_pm.size())
 								+ " -> " + std::to_string(merged_sz) + " bytes)");
 						}
 					}
@@ -1442,22 +2240,60 @@ InitialiseResult initialise()
 			continue;
 		}
 
+		const std::filesystem::path modcache_dir = exe_dir / L"OpenWF" / L"ModCache";
+		std::filesystem::path modcache_path;
+		bool modcache_reused = false;
+		if (!materialize_modcache_file(modcache_dir, arch_name, built.image, payloads, modcache_path, modcache_reused))
+		{
+			config::error("RENOVICE ModCache failed writing " + arch_name + ".modcache; skipping archive");
+			continue;
+		}
+
+		std::vector<std::filesystem::path> payload_disk_paths;
+		payload_disk_paths.reserve(payloads.size());
+		for (const auto& p : payloads)
+		{
+			payload_disk_paths.push_back(p.disk_path);
+		}
+		// Release all mod payload bytes from RAM now that they live on disk in OpenWF/ModCache/<Archive>.modcache.
+		payloads.clear();
+		payloads.shrink_to_fit();
+
 		auto state = std::make_shared<ArchiveState>();
 		state->archive_name = arch_name;
 		state->archive_lower = arch_lower;
+		state->stock_toc_disk_path = stock_toc_path;
 		state->stock_cache_disk_path = stock_cache_path;
+		state->modcache_disk_path = std::move(modcache_path);
 		state->stock_cache_size = built.image.stock_cache_size;
+		state->virtual_base_offset = built.image.virtual_base_offset;
 		state->virtual_cache_size = built.image.virtual_cache_size;
-		state->virtual_toc = std::make_shared<const std::vector<std::uint8_t>>(std::move(built.image.virtual_toc));
+		state->geom.stock_cache_size = built.image.stock_cache_size;
+		state->geom.virtual_cache_size = built.image.virtual_cache_size;
+		state->geom.stock_entry_count = built.image.stock_entry_count;
+		state->geom.added_toc_entry_count = built.image.added_count + built.image.added_dir_count;
+		state->geom.stock_dir_count = built.image.stock_dir_count;
+		state->geom.added_dir_count = static_cast<std::int32_t>(built.image.added_dir_count);
+		state->runtime_cache_size = built.image.virtual_cache_size;
+		state->toc_bytes = std::move(built.image.virtual_toc);
 		state->spans = std::move(built.image.spans);
-		state->payloads = std::move(payloads);
+		state->payload_disk_paths = std::move(payload_disk_paths);
 
+		const std::uint64_t modcache_bytes = state->virtual_cache_size - state->virtual_base_offset;
 		snapshot->total_entries += state->spans.size();
-		config::info("RENOVICE content overlay staged archive=" + arch_name
+		config::info("RENOVICE ModCache staged archive=" + arch_name
+			+ " modcache_bytes=" + std::to_string(modcache_bytes)
+			+ (modcache_reused ? " reused=1" : " rebuilt=1")
 			+ " replaced=" + std::to_string(built.image.replaced_count)
 			+ " added=" + std::to_string(built.image.added_count)
 			+ " added_dirs=" + std::to_string(built.image.added_dir_count));
 		snapshot->archives.emplace(arch_lower, std::move(state));
+	}
+
+	{
+		std::unordered_set<std::string> active_lower;
+		for (const auto& [k, _] : snapshot->archives) active_lower.insert(k);
+		prune_stale_modcache_files(exe_dir / L"OpenWF" / L"ModCache", active_lower);
 	}
 
 	if (snapshot->archives.empty())
@@ -1487,44 +2323,43 @@ void reload_live_entries()
 	const auto prev = active_snapshot.load(std::memory_order_acquire);
 	if (!prev || prev->archives.empty()) return;
 
-	auto next = std::make_shared<Snapshot>();
-	next->total_entries = prev->total_entries;
-
 	std::size_t refreshed = 0;
 	std::size_t resized_needs_restart = 0;
 
-	for (const auto& [arch_lower, prev_arch] : prev->archives)
+	for (const auto& entry_pair : prev->archives)
 	{
-		auto updated = std::make_shared<ArchiveState>(*prev_arch);
-		for (const auto& span : updated->spans)
+		const auto& prev_arch = entry_pair.second;
+		for (const auto& span : prev_arch->spans)
 		{
-			if (span.payload_id >= updated->payloads.size()) continue;
-			auto& payload = updated->payloads[span.payload_id];
-			if (payload.disk_path.empty()) continue; // synthesized virtual /Packages.bin (requires restart)
+			if (span.payload_id >= prev_arch->payload_disk_paths.size()) continue;
+			const auto& disk_path = prev_arch->payload_disk_paths[span.payload_id];
+			if (disk_path.empty()) continue; // synthesized virtual /Packages.bin (requires restart)
 			std::vector<std::uint8_t> fresh;
-			if (!read_file_bytes(payload.disk_path, fresh)) continue;
+			if (!read_file_bytes(disk_path, fresh)) continue;
 
 			if (fresh.size() != span.payload_size)
 			{
 				++resized_needs_restart;
 				continue;
 			}
-			if (!payload.bytes || *payload.bytes != fresh)
+			const std::uint64_t rel_off = span.virtual_offset - prev_arch->virtual_base_offset;
+			std::vector<std::uint8_t> existing(fresh.size());
+			std::size_t got = 0;
+			if (!read_stock_prefix_direct(prev_arch->modcache_disk_path, rel_off, existing.data(), existing.size(), got)
+				|| got != existing.size()
+				|| existing != fresh)
 			{
-				payload.bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(fresh));
-				++refreshed;
+				if (write_disk_at_offset(prev_arch->modcache_disk_path, rel_off, fresh.data(), fresh.size()))
+				{
+					++refreshed;
+				}
 			}
 		}
-		next->archives.emplace(arch_lower, std::move(updated));
 	}
 
-	if (refreshed > 0)
-	{
-		active_snapshot.store(std::move(next), std::memory_order_release);
-	}
 	if (refreshed > 0 || resized_needs_restart > 0)
 	{
-		config::info("RENOVICE content overlay F9 reload: refreshed=" + std::to_string(refreshed)
+		config::info("RENOVICE ModCache F9 reload: refreshed=" + std::to_string(refreshed)
 			+ " resized_requires_restart=" + std::to_string(resized_needs_restart));
 	}
 }

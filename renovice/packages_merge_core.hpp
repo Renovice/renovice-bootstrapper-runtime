@@ -389,6 +389,17 @@ inline bool parse_custom_type_file(
 	return true;
 }
 
+struct StockDirSpan
+{
+	std::string dir_lower;
+	std::size_t type_count_off = 0;
+	std::uint32_t type_count = 0;
+	std::size_t dir_end_off = 0;
+	std::size_t bit_end_pos = 0;
+	std::size_t cs_end_off = 0;
+	std::size_t cz_end_off = 0;
+};
+
 struct PackagesBinLayout
 {
 	std::uint32_t seed = 0;
@@ -407,6 +418,8 @@ struct PackagesBinLayout
 	std::size_t stock_bits_used = 0;
 	std::size_t stock_text_count = 0;
 	std::unordered_map<std::string, std::array<std::uint8_t, 3>> stock_type_flags_lower;
+	std::vector<StockDirSpan> stock_dirs;
+	std::unordered_map<std::string, std::size_t> stock_dir_index_lower;
 };
 
 // Exact deterministic parser matching Warframe.x64.exe TypeMgr::LoadPackagesBin @ 0xF0BC0 (U45.0.1).
@@ -560,6 +573,8 @@ inline bool parse_packages_bin_layout(
 	std::size_t text_count = 0;
 
 	out.stock_type_flags_lower.reserve(out.entity_count);
+	out.stock_dirs.reserve(out.dir_count);
+	out.stock_dir_index_lower.reserve(out.dir_count);
 
 	for (std::uint32_t d = 0; d < out.dir_count; ++d)
 	{
@@ -577,6 +592,7 @@ inline bool parse_packages_bin_layout(
 		const std::string_view dir_sv(reinterpret_cast<const char*>(data.data() + p), dir_len);
 		const std::string dir_lower = content_overlay::ascii_lower_copy(dir_sv);
 		p += dir_len + 1; // + dir_marker
+		const std::size_t type_count_off = p;
 		const std::uint32_t type_count = read_u32_le(data.data() + p); p += 4;
 
 		for (std::uint32_t t = 0; t < type_count; ++t)
@@ -638,6 +654,17 @@ inline bool parse_packages_bin_layout(
 			}
 			++seen_entities;
 		}
+
+		StockDirSpan dspan;
+		dspan.dir_lower = dir_lower;
+		dspan.type_count_off = type_count_off;
+		dspan.type_count = type_count;
+		dspan.dir_end_off = p;
+		dspan.bit_end_pos = bit_pos;
+		dspan.cs_end_off = cs_pos;
+		dspan.cz_end_off = static_cast<std::size_t>(out.dict_size) + static_cast<std::size_t>(frame_bytes_sum);
+		out.stock_dir_index_lower.emplace(dir_lower, out.stock_dirs.size());
+		out.stock_dirs.push_back(std::move(dspan));
 	}
 
 	if (seen_entities != out.entity_count)
@@ -674,6 +701,7 @@ struct MergeReport
 	std::uint32_t stock_dir_count = 0;
 	std::size_t added_type_count = 0;
 	std::size_t added_dir_block_count = 0;
+	std::size_t merged_existing_dir_count = 0;
 	std::size_t added_text_count = 0;
 };
 
@@ -767,7 +795,14 @@ inline bool merge_custom_types_into_packages_bin(
 			{
 				if (!spec.has_explicit_flags)
 				{
+					// Derive concrete leaf type flags from parent (verified across U45.0.1 /Packages.bin):
+					// - flags[0] |= 0x01: concrete instantiable/file-backed type (e.g. SkeletalMesh 80->81)
+					// - flags[1] &= ~0x02: clear HAS_CHILDREN/IS_ABSTRACT_PARENT bit on leaf types
+					//   (e.g. LotusWarframeCustomization / StoreItem 01 02 01 -> 01 00 01,
+					//    WarframeHelmetDeco 09 02 02 -> 09 00 02, SkeletalMesh 80 02 01 -> 81 00 01).
 					spec.flags = pit->second;
+					spec.flags[0] |= 0x01u;
+					spec.flags[1] = static_cast<std::uint8_t>(spec.flags[1] & ~0x02u);
 				}
 				resolved_flags.emplace(content_overlay::ascii_lower_copy(spec.full_path), spec.flags);
 				resolved[i] = true;
@@ -798,7 +833,20 @@ inline bool merge_custom_types_into_packages_bin(
 		}
 	}
 
-	// 3. Group appended types deterministically by lowercase directory path.
+	// Mark custom types that themselves act as Parent for another custom type with HAS_CHILDREN (0x02).
+	for (const auto& spec : specs)
+	{
+		if (spec.parent_path.empty()) continue;
+		const auto cit = custom_index_lower.find(content_overlay::ascii_lower_copy(spec.parent_path));
+		if (cit != custom_index_lower.end() && !specs[cit->second].has_explicit_flags)
+		{
+			specs[cit->second].flags[1] |= 0x02u;
+		}
+	}
+
+	// 3. Group custom types deterministically by lowercase directory path, and partition
+	//    between existing stock directories (merged in-place so Packages.bin has zero duplicate
+	//    directory blocks) and brand-new directories (appended at the end).
 	struct DirBucket
 	{
 		std::string dir_lower;
@@ -841,76 +889,192 @@ inline bool merge_custom_types_into_packages_bin(
 		});
 	}
 
-	// 4. Prepare appended comFlags, comSize, comZ, and directory table payloads in exact matching order.
-	std::vector<std::uint8_t> new_com_flags(
-		stock_packages.data() + layout.cf_off + 4,
-		stock_packages.data() + layout.cf_off + 4 + layout.cf_len);
-	std::size_t bit_cursor = layout.stock_bits_used;
-	// Zero out any unused high bits in the final stock byte before appending bits.
-	if ((bit_cursor & 7u) != 0u && !new_com_flags.empty())
+	struct ExistingDirInsert
 	{
-		const std::uint8_t keep_mask = static_cast<std::uint8_t>((1u << (bit_cursor & 7u)) - 1u);
-		new_com_flags[bit_cursor >> 3] &= keep_mask;
+		std::size_t stock_dir_idx = 0;
+		const DirBucket* bucket = nullptr;
+	};
+	std::vector<ExistingDirInsert> existing_inserts;
+	std::vector<const DirBucket*> new_dir_buckets;
+	for (const auto& b : buckets)
+	{
+		const auto dit = layout.stock_dir_index_lower.find(b.dir_lower);
+		if (dit != layout.stock_dir_index_lower.end())
+		{
+			existing_inserts.push_back(ExistingDirInsert{ dit->second, &b });
+		}
+		else
+		{
+			new_dir_buckets.push_back(&b);
+		}
 	}
+	std::sort(existing_inserts.begin(), existing_inserts.end(),
+		[](const ExistingDirInsert& a, const ExistingDirInsert& b)
+		{
+			return a.stock_dir_idx < b.stock_dir_idx;
+		});
+
+	// 4. Rebuild comFlags, comSize, comZ, and directory table in exact synchronized traversal order.
+	//    Every stock ZSTD compressed frame stays 100% bit-for-bit untouched.
+	const std::span<const std::uint8_t> stock_cf(
+		stock_packages.data() + layout.cf_off + 4, layout.cf_len);
+	const std::span<const std::uint8_t> stock_cs(
+		stock_packages.data() + layout.cs_off + 4, layout.cs_len);
+	const std::span<const std::uint8_t> stock_cz(
+		stock_packages.data() + layout.cz_off + 4, layout.cz_len);
+
+	std::vector<std::uint8_t> new_com_flags;
+	new_com_flags.reserve(layout.cf_len + (specs.size() * 2 + 7) / 8 + 4);
+	std::size_t out_bit_cursor = 0;
 	auto push_bit = [&](std::uint8_t bit)
 	{
-		const std::size_t byte_idx = bit_cursor >> 3;
+		const std::size_t byte_idx = out_bit_cursor >> 3;
 		if (byte_idx >= new_com_flags.size())
 		{
 			new_com_flags.resize(byte_idx + 1, 0u);
 		}
 		if (bit != 0u)
 		{
-			new_com_flags[byte_idx] |= static_cast<std::uint8_t>(1u << (bit_cursor & 7u));
+			new_com_flags[byte_idx] |= static_cast<std::uint8_t>(1u << (out_bit_cursor & 7u));
 		}
-		++bit_cursor;
+		++out_bit_cursor;
+	};
+	auto copy_stock_bits = [&](std::size_t begin_bit, std::size_t end_bit)
+	{
+		std::size_t b = begin_bit;
+		// Fast byte-aligned bulk copy whenever both cursors are byte-aligned.
+		if ((b & 7u) == 0u && (out_bit_cursor & 7u) == 0u && end_bit >= b + 8u)
+		{
+			const std::size_t whole_bytes = (end_bit - b) >> 3;
+			const std::size_t src_byte = b >> 3;
+			const std::size_t dst_byte = out_bit_cursor >> 3;
+			if (dst_byte == new_com_flags.size())
+			{
+				new_com_flags.insert(new_com_flags.end(),
+					stock_cf.data() + src_byte,
+					stock_cf.data() + src_byte + whole_bytes);
+				b += whole_bytes << 3;
+				out_bit_cursor += whole_bytes << 3;
+			}
+		}
+		while (b < end_bit)
+		{
+			const std::uint8_t bit = static_cast<std::uint8_t>((stock_cf[b >> 3] >> (b & 7u)) & 1u);
+			push_bit(bit);
+			++b;
+		}
 	};
 
-	std::vector<std::uint8_t> appended_com_size;
-	std::vector<std::uint8_t> appended_com_z;
-	std::vector<std::uint8_t> appended_table;
+	std::vector<std::uint8_t> new_com_size;
+	new_com_size.reserve(layout.cs_len + specs.size() * 4);
+	new_com_size.insert(new_com_size.end(), stock_cs.data(), stock_cs.data() + 4); // dict_size u32
+
+	std::vector<std::uint8_t> new_com_z;
+	std::size_t est_text_bytes = 0;
+	for (const auto& s : specs)
+	{
+		if (!s.own_text.empty()) est_text_bytes += s.own_text.size() + 1;
+	}
+	new_com_z.reserve(layout.cz_len + est_text_bytes);
+	new_com_z.insert(new_com_z.end(), stock_cz.data(), stock_cz.data() + layout.dict_size);
+
+	std::vector<std::uint8_t> new_table;
+	new_table.reserve((stock_packages.size() - layout.table_off) + specs.size() * 96 + new_dir_buckets.size() * 64);
 
 	std::size_t added_text_count = 0;
-	for (const auto& bucket : buckets)
+	auto emit_spec_streams_and_record = [&](const CustomTypeSpec* spec)
 	{
-		append_u32_le(appended_table, static_cast<std::uint32_t>(bucket.dir_path.size()));
-		appended_table.insert(appended_table.end(), bucket.dir_path.begin(), bucket.dir_path.end());
-		appended_table.push_back(bucket.dir_marker);
-		append_u32_le(appended_table, static_cast<std::uint32_t>(bucket.members.size()));
+		append_u32_le(new_table, static_cast<std::uint32_t>(spec->name.size()));
+		new_table.insert(new_table.end(), spec->name.begin(), spec->name.end());
+		new_table.push_back(spec->flags[0]);
+		new_table.push_back(spec->flags[1]);
+		new_table.push_back(spec->flags[2]);
+		append_u32_le(new_table, static_cast<std::uint32_t>(spec->parent_path.size()));
+		new_table.insert(new_table.end(), spec->parent_path.begin(), spec->parent_path.end());
 
-		for (const CustomTypeSpec* spec : bucket.members)
+		if (!spec->own_text.empty())
 		{
-			append_u32_le(appended_table, static_cast<std::uint32_t>(spec->name.size()));
-			appended_table.insert(appended_table.end(), spec->name.begin(), spec->name.end());
-			appended_table.push_back(spec->flags[0]);
-			appended_table.push_back(spec->flags[1]);
-			appended_table.push_back(spec->flags[2]);
-			append_u32_le(appended_table, static_cast<std::uint32_t>(spec->parent_path.size()));
-			appended_table.insert(appended_table.end(), spec->parent_path.begin(), spec->parent_path.end());
+			// Warframe.x64.exe @ 0xF1288..0xF1298:
+			// hasText=1, isCompressed=0 -> raw NUL-terminated bytes, size = text.size() + 1.
+			push_bit(1u);
+			push_bit(0u);
+			const std::uint64_t frame_len = static_cast<std::uint64_t>(spec->own_text.size()) + 1ull;
+			append_uleb128(new_com_size, frame_len);
+			new_com_z.insert(new_com_z.end(), spec->own_text.begin(), spec->own_text.end());
+			new_com_z.push_back(0u);
+			++added_text_count;
+		}
+		else
+		{
+			push_bit(0u);
+		}
+	};
 
-			if (!spec->own_text.empty())
-			{
-				// Warframe.x64.exe @ 0xF1288..0xF1298:
-				// hasText=1, isCompressed=0 -> raw NUL-terminated bytes, size = text.size() + 1.
-				push_bit(1u);
-				push_bit(0u);
-				const std::uint64_t frame_len = static_cast<std::uint64_t>(spec->own_text.size()) + 1ull;
-				append_uleb128(appended_com_size, frame_len);
-				appended_com_z.insert(appended_com_z.end(), spec->own_text.begin(), spec->own_text.end());
-				appended_com_z.push_back(0u);
-				++added_text_count;
-			}
-			else
-			{
-				push_bit(0u);
-			}
+	std::size_t prev_bit = 0;
+	std::size_t prev_cs = 4;
+	std::size_t prev_cz = layout.dict_size;
+	std::size_t prev_tbl = layout.table_off;
+
+	for (const auto& ins : existing_inserts)
+	{
+		const StockDirSpan& d = layout.stock_dirs[ins.stock_dir_idx];
+		const std::uint64_t updated_type_count =
+			static_cast<std::uint64_t>(d.type_count) + ins.bucket->members.size();
+		if (updated_type_count > (std::numeric_limits<std::uint32_t>::max)())
+		{
+			error_out = "directory type_count overflow on " + d.dir_lower;
+			return false;
+		}
+
+		copy_stock_bits(prev_bit, d.bit_end_pos);
+		new_com_size.insert(new_com_size.end(), stock_cs.data() + prev_cs, stock_cs.data() + d.cs_end_off);
+		new_com_z.insert(new_com_z.end(), stock_cz.data() + prev_cz, stock_cz.data() + d.cz_end_off);
+
+		new_table.insert(new_table.end(),
+			stock_packages.data() + prev_tbl,
+			stock_packages.data() + d.type_count_off);
+		append_u32_le(new_table, static_cast<std::uint32_t>(updated_type_count));
+		new_table.insert(new_table.end(),
+			stock_packages.data() + d.type_count_off + 4,
+			stock_packages.data() + d.dir_end_off);
+
+		for (const CustomTypeSpec* spec : ins.bucket->members)
+		{
+			emit_spec_streams_and_record(spec);
+		}
+
+		prev_bit = d.bit_end_pos;
+		prev_cs = d.cs_end_off;
+		prev_cz = d.cz_end_off;
+		prev_tbl = d.dir_end_off;
+	}
+
+	// Copy remaining stock tail across all 4 streams.
+	copy_stock_bits(prev_bit, layout.stock_bits_used);
+	new_com_size.insert(new_com_size.end(), stock_cs.data() + prev_cs, stock_cs.data() + layout.cs_len);
+	new_com_z.insert(new_com_z.end(), stock_cz.data() + prev_cz, stock_cz.data() + layout.cz_len);
+	new_table.insert(new_table.end(),
+		stock_packages.data() + prev_tbl,
+		stock_packages.data() + stock_packages.size());
+
+	// Append brand-new directories at the end.
+	for (const DirBucket* bucket : new_dir_buckets)
+	{
+		append_u32_le(new_table, static_cast<std::uint32_t>(bucket->dir_path.size()));
+		new_table.insert(new_table.end(), bucket->dir_path.begin(), bucket->dir_path.end());
+		new_table.push_back(bucket->dir_marker);
+		append_u32_le(new_table, static_cast<std::uint32_t>(bucket->members.size()));
+
+		for (const CustomTypeSpec* spec : bucket->members)
+		{
+			emit_spec_streams_and_record(spec);
 		}
 	}
 
-	const std::uint64_t new_dir_count = static_cast<std::uint64_t>(layout.dir_count) + buckets.size();
+	const std::uint64_t new_dir_count = static_cast<std::uint64_t>(layout.dir_count) + new_dir_buckets.size();
 	const std::uint64_t new_entity_count = static_cast<std::uint64_t>(layout.entity_count) + specs.size();
-	const std::uint64_t new_cs_len = static_cast<std::uint64_t>(layout.cs_len) + appended_com_size.size();
-	const std::uint64_t new_cz_len = static_cast<std::uint64_t>(layout.cz_len) + appended_com_z.size();
+	const std::uint64_t new_cs_len = new_com_size.size();
+	const std::uint64_t new_cz_len = new_com_z.size();
 	if (new_dir_count > (std::numeric_limits<std::uint32_t>::max)()
 		|| new_entity_count > (std::numeric_limits<std::uint32_t>::max)()
 		|| new_com_flags.size() > (std::numeric_limits<std::uint32_t>::max)()
@@ -921,16 +1085,15 @@ inline bool merge_custom_types_into_packages_bin(
 		return false;
 	}
 
-	// 5. Assemble final merged Packages.bin preserving every stock section and LCG skip gap verbatim.
+	// 5. Assemble final merged Packages.bin preserving every stock header and LCG skip gap verbatim.
 	const std::size_t cf_end = layout.cf_off + 4 + layout.cf_len;
 	const std::size_t cs_end = layout.cs_off + 4 + layout.cs_len;
-	const std::size_t cz_end = layout.cz_off + 4 + layout.cz_len;
 
-	const std::size_t total_size = stock_packages.size()
+	const std::size_t total_size = layout.table_off
 		+ (new_com_flags.size() - layout.cf_len)
-		+ appended_com_size.size()
-		+ appended_com_z.size()
-		+ appended_table.size();
+		+ (new_com_size.size() - layout.cs_len)
+		+ (new_com_z.size() - layout.cz_len)
+		+ new_table.size();
 	out_packages.reserve(total_size);
 
 	auto copy_range = [&](std::size_t begin, std::size_t end)
@@ -952,22 +1115,21 @@ inline bool merge_custom_types_into_packages_bin(
 
 	// updated comSize + skip4
 	append_u32_le(out_packages, static_cast<std::uint32_t>(new_cs_len));
-	copy_range(layout.cs_off + 4, cs_end);
-	out_packages.insert(out_packages.end(), appended_com_size.begin(), appended_com_size.end());
+	out_packages.insert(out_packages.end(), new_com_size.begin(), new_com_size.end());
 	copy_range(cs_end, layout.cz_off);
 
 	// updated comZ
 	append_u32_le(out_packages, static_cast<std::uint32_t>(new_cz_len));
-	copy_range(layout.cz_off + 4, cz_end);
-	out_packages.insert(out_packages.end(), appended_com_z.begin(), appended_com_z.end());
+	out_packages.insert(out_packages.end(), new_com_z.begin(), new_com_z.end());
 
-	// updated entity_count + skip5 + stock table + appended custom directory blocks
+	// updated entity_count + skip5 + rebuilt directory table
 	append_u32_le(out_packages, static_cast<std::uint32_t>(new_entity_count));
-	copy_range(layout.entity_off + 4, stock_packages.size());
-	out_packages.insert(out_packages.end(), appended_table.begin(), appended_table.end());
+	copy_range(layout.entity_off + 4, layout.table_off);
+	out_packages.insert(out_packages.end(), new_table.begin(), new_table.end());
 
 	report.added_type_count = specs.size();
-	report.added_dir_block_count = buckets.size();
+	report.added_dir_block_count = new_dir_buckets.size();
+	report.merged_existing_dir_count = existing_inserts.size();
 	report.added_text_count = added_text_count;
 	return true;
 }
