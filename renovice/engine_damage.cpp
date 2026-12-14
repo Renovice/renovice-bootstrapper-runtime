@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <deque>
 #include <iomanip>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -40,6 +42,11 @@ soup::CompactDetourHook compact_hook;
 #endif
 std::atomic<std::shared_ptr<const config::Flags>> configuration;
 std::atomic_bool enabled = false;
+std::atomic_bool stream_enabled = false;
+std::atomic<std::uint64_t> stream_epoch = 0;
+std::mutex stream_mutex;
+std::deque<HitEvent> stream_queue;
+constexpr std::size_t max_stream_events = 512;
 std::atomic<std::uint64_t> sequence = 0, generation = 0;
 std::atomic_bool budget_reported = false, failure_reported = false;
 bool installed = false;
@@ -107,6 +114,42 @@ Reading base_amount(const BuildRegistration& build, std::uintptr_t packet) noexc
     }
     const double result = static_cast<double>(cached) + addition;
     return std::isfinite(result) ? Reading{result, nullptr} : Reading{{}, "value-non-finite"};
+}
+// Evaluates full U45 UpgradedValue (`0x001C47F0`):
+// ((base + base_add) * (percent_bonus + 1.0) + post_add) * final_mult with min/max/override flags.
+Reading evaluated_amount(const BuildRegistration& build, std::uintptr_t packet) noexcept {
+    if (const auto reason = raw_degraded_reason.load(std::memory_order_acquire)) return {{}, reason};
+    const auto& layout = build.layout;
+    const auto value = packet + layout.packet_value;
+    std::uint8_t flags = 0;
+    if (!read(value + layout.value_flags, flags)) return {{}, "value-unreadable"};
+    if (flags & layout.value_override_flag) {
+        float ov = 0.0f;
+        if (!read(value + layout.value_override, ov)) return {{}, "value-unreadable"};
+        return std::isfinite(ov) ? Reading{static_cast<double>(ov), nullptr} : Reading{{}, "value-non-finite"};
+    }
+    float base = 0.0f;
+    if (flags & layout.value_cached_flag) {
+        if (!read(value + layout.value_cached, base)) return {{}, "value-unreadable"};
+    } else {
+        std::uint32_t encoded = 0;
+        if (!read(value + layout.value_encoded, encoded)) return {{}, "value-unreadable"};
+        base = decode_float(encoded, value + layout.value_encoded, build.float_codec);
+    }
+    float post_add = 0.0f, base_add = 0.0f, final_mult = 1.0f, percent_bonus = 0.0f;
+    float min_clamp = 0.0f, max_clamp = 0.0f;
+    if (!read(value + 0x10u, post_add) || !read(value + layout.value_addition, base_add)
+        || !read(value + 0x18u, final_mult) || !read(value + 0x1cu, percent_bonus)
+        || !read(value + 0x28u, min_clamp) || !read(value + 0x2cu, max_clamp))
+        return {{}, "value-unreadable"};
+    if (!std::isfinite(final_mult) || final_mult == 0.0f) final_mult = 1.0f;
+    if (!std::isfinite(percent_bonus)) percent_bonus = 0.0f;
+    if (!std::isfinite(post_add)) post_add = 0.0f;
+    double v = ((static_cast<double>(base) + base_add) * (static_cast<double>(percent_bonus) + 1.0)
+        + post_add) * final_mult;
+    if ((flags & 0x40u) && std::isfinite(min_clamp)) v = (std::max)(v, static_cast<double>(min_clamp));
+    if ((flags & 0x80u) && std::isfinite(max_clamp)) v = (std::min)(v, static_cast<double>(max_clamp));
+    return std::isfinite(v) ? Reading{v, nullptr} : Reading{{}, "value-non-finite"};
 }
 std::string quote(std::string_view text) {
     std::ostringstream out; out << '"';
@@ -193,15 +236,24 @@ void emit(const char* phase, std::uint64_t id, std::uint64_t parent,
 void adapter(std::size_t slot, void* control_pointer, void* packet_pointer, bool& stock_called) {
     auto original = hooks[slot].original;
     const auto stock = [&] { stock_called = true; original(control_pointer, packet_pointer); };
-    if (!enabled.load(std::memory_order_acquire)) { stock(); return; }
-    const auto flags = configuration.load(std::memory_order_acquire);
+    const bool diag_flag = enabled.load(std::memory_order_acquire);
+    const bool stream_flag = stream_enabled.load(std::memory_order_acquire);
+    if (!diag_flag && !stream_flag) { stock(); return; }
     const auto build = registration.load(std::memory_order_acquire);
-    if (!flags || !build || !requested(*flags)) { stock(); return; }
+    if (!build) { stock(); return; }
+    const auto flags = diag_flag ? configuration.load(std::memory_order_acquire) : std::shared_ptr<const config::Flags>{};
+    bool diag_active = diag_flag && flags && requested(*flags);
+    bool stream_active = stream_flag;
     for (auto* frame = active_frame; frame; frame = frame->previous) {
         if (frame->control == control_pointer && frame->packet == packet_pointer) {
             stock(); return;
         }
+        // Nested TakeDamage handler on the same victim control would double-count pool loss.
+        if (frame->control == control_pointer) {
+            stream_active = false;
+        }
     }
+    if (!diag_active && !stream_active) { stock(); return; }
     const auto control = reinterpret_cast<std::uintptr_t>(control_pointer);
     const auto packet = reinterpret_cast<std::uintptr_t>(packet_pointer);
     const Source empty_source{};
@@ -210,25 +262,31 @@ void adapter(std::size_t slot, void* control_pointer, void* packet_pointer, bool
     if (!read(control + build->layout.control_target, target)) target = 0;
     std::string target_type;
     if (const auto resolver = type_resolver.load(std::memory_order_acquire)) target_type = resolver(target);
-    if (!selected(*flags, source.body, source.path, source.name, source.method, target_type)) {
-        stock(); return;
+    if (diag_active && !selected(*flags, source.body, source.path, source.name, source.method, target_type)) {
+        diag_active = false;
     }
+    if (!diag_active && !stream_active) { stock(); return; }
     std::array<float, damage_fraction_count> fractions{};
     const bool fractions_known = read(packet + build->layout.packet_fractions, fractions);
-    if (flags->diagnostics_damage_type_filter_set && (!fractions_known
+    if (diag_active && flags->diagnostics_damage_type_filter_set && (!fractions_known
         || !std::isfinite(fractions[flags->diagnostics_damage_type])
         || fractions[flags->diagnostics_damage_type] == 0)) {
-        stock(); return;
+        diag_active = false;
     }
-    const auto id = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
-    // Separate native budget: busy zero-damage Lua status traffic cannot consume it.
-    const auto limit = (std::max)(std::uint64_t{1}, flags->diagnostics_max_events / 2);
-    if (id > limit) {
-        if (!budget_reported.exchange(true)) config::diagnostic_log(
-            "RENOVICE ENGINE_DAMAGE build=V80 event=suppressed reason=native-budget-exhausted limit="
-            + std::to_string(limit), config::DiagnosticsMode::battle);
-        stock(); return;
+    if (!diag_active && !stream_active) { stock(); return; }
+    std::uint64_t id = 0;
+    if (diag_active) {
+        id = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+        // Separate native budget: busy zero-damage Lua status traffic cannot consume it.
+        const auto limit = (std::max)(std::uint64_t{1}, flags->diagnostics_max_events / 2);
+        if (id > limit) {
+            if (!budget_reported.exchange(true)) config::diagnostic_log(
+                "RENOVICE ENGINE_DAMAGE build=V80 event=suppressed reason=native-budget-exhausted limit="
+                + std::to_string(limit), config::DiagnosticsMode::battle);
+            diag_active = false;
+        }
     }
+    if (!diag_active && !stream_active) { stock(); return; }
     const auto before = pools(*build, control, target);
     const auto raw = base_amount(*build, packet);
     const auto capture_generation = generation.load(std::memory_order_acquire);
@@ -241,6 +299,7 @@ void adapter(std::size_t slot, void* control_pointer, void* packet_pointer, bool
         ~Scope() { active_frame = previous; }
     } scope(&frame);
     auto report = [&](const char* phase, const Pools* after) noexcept {
+        if (!diag_active) return;
         try { emit(phase, id, parent, capture_generation, slot, control, target,
             packet, source, target_type, before, after, raw, fractions, fractions_known, begin_tick,
             build->label); }
@@ -254,6 +313,83 @@ void adapter(std::size_t slot, void* control_pointer, void* packet_pointer, bool
     stock();
     const auto after = pools(*build, control, target);
     report("end", &after);
+    if (stream_active) {
+        const auto hp_loss = loss(before.health.value, after.health.value);
+        const auto sh_loss = loss(before.shield.value, after.shield.value);
+        const auto og_loss = loss(before.overguard.value, after.overguard.value);
+        const double hp_d = hp_loss.value_or(0.0);
+        const double sh_d = sh_loss.value_or(0.0);
+        const double og_d = og_loss.value_or(0.0);
+        const double total_loss = hp_d + sh_d + og_d;
+        const auto post_eval = evaluated_amount(*build, packet);
+        double frac_sum = 0.0;
+        std::int32_t dominant_type = -1;
+        if (fractions_known) {
+            float best = 0.0f;
+            for (std::size_t i = 0; i < fractions.size(); ++i) {
+                if (std::isfinite(fractions[i]) && fractions[i] > 0.0f) {
+                    frac_sum += static_cast<double>(fractions[i]);
+                    if (fractions[i] > best) {
+                        best = fractions[i];
+                        dominant_type = static_cast<std::int32_t>(i);
+                    }
+                }
+            }
+        }
+        const double elem_scale = (frac_sum > 0.0) ? frac_sum : 1.0;
+        const double eval_total = (post_eval.value.has_value() && *post_eval.value > 0.0)
+            ? (*post_eval.value * elem_scale)
+            : (raw.value.has_value() && *raw.value > 0.0 ? (*raw.value * elem_scale) : 0.0);
+        const double hit_dmg = (std::max)(total_loss, eval_total);
+        const bool has_raw = raw.value.has_value() && std::isfinite(*raw.value) && *raw.value > 0.0;
+        if (total_loss > 0.0 || hit_dmg > 0.0) {
+            HitEvent ev;
+            ev.tick_ms = GetTickCount64();
+            ev.target = target;
+            ev.has_raw = has_raw;
+            ev.raw = has_raw ? *raw.value : 0.0;
+            ev.hit_damage = hit_dmg;
+            ev.health_loss = hp_d;
+            ev.shield_loss = sh_d;
+            ev.overguard_loss = og_d;
+            ev.pool_loss = total_loss;
+            ev.pool_complete = hp_loss.has_value() && sh_loss.has_value() && og_loss.has_value();
+            ev.killed = before.health.value.has_value() && after.health.value.has_value()
+                && *before.health.value > 0.0 && *after.health.value <= 0.0;
+            ev.main_type = dominant_type;
+            ev.target_type = std::move(target_type);
+            // Resolve attacker entity, source weapon/ability object, and proc DoT tag only when stream capture is active.
+            if (build->layout.packet_source_proc != 0) {
+                std::uint8_t proc_byte = 0xFFu;
+                if (read(packet + build->layout.packet_source_proc, proc_byte) && proc_byte != 0xFFu) {
+                    ev.source_proc_type = static_cast<std::int32_t>(proc_byte);
+                }
+            }
+            if (const auto resolver = type_resolver.load(std::memory_order_acquire)) {
+                auto resolve_weak = [&](std::uint32_t field_offset) -> std::string {
+                    if (field_offset == 0) return {};
+                    std::uintptr_t holder = 0, obj = 0;
+                    if (read(packet + field_offset, holder) && holder != 0
+                        && read(holder, obj) && obj != 0) {
+                        return resolver(obj);
+                    }
+                    return {};
+                };
+                ev.source_type = resolve_weak(build->layout.packet_source);
+                ev.source_object_type = resolve_weak(build->layout.packet_source_object);
+            }
+            if (!source.path.empty()) {
+                ev.source_script = source.path;
+            } else if (!source.name.empty()) {
+                ev.source_script = source.name;
+            }
+            std::lock_guard lock(stream_mutex);
+            if (stream_queue.size() >= max_stream_events) {
+                stream_queue.pop_front();
+            }
+            stream_queue.push_back(std::move(ev));
+        }
+    }
 }
 template<std::size_t Slot> void bridge(void* control, void* packet) {
     bool stock_called = false;
@@ -425,7 +561,48 @@ SourceScope::~SourceScope() noexcept {
     if (previous_active) publish_source(&previous);
     else clear_source_storage();
 }
-void reset_budget() noexcept { sequence.store(0); generation.fetch_add(1); budget_reported.store(false); failure_reported.store(false); }
+void clear_stream() noexcept {
+    std::lock_guard lock(stream_mutex);
+    stream_queue.clear();
+}
+bool set_stream_capture(bool active) {
+    if (!active) {
+        stream_enabled.store(false, std::memory_order_release);
+        clear_stream();
+        return true;
+    }
+    if (!installed && !install()) {
+        return false;
+    }
+    if (stream_epoch.load(std::memory_order_acquire) == 0) {
+        stream_epoch.store(GetTickCount64(), std::memory_order_release);
+    }
+    stream_enabled.store(true, std::memory_order_release);
+    return true;
+}
+bool is_stream_capture_active() noexcept {
+    return stream_enabled.load(std::memory_order_acquire);
+}
+std::uint64_t stream_epoch_ms() noexcept {
+    return stream_epoch.load(std::memory_order_acquire);
+}
+std::vector<HitEvent> drain_stream(std::size_t max_events) {
+    std::vector<HitEvent> out;
+    std::lock_guard lock(stream_mutex);
+    const std::size_t count = (std::min)(max_events, stream_queue.size());
+    out.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        out.push_back(std::move(stream_queue.front()));
+        stream_queue.pop_front();
+    }
+    return out;
+}
+void reset_budget() noexcept {
+    sequence.store(0);
+    generation.fetch_add(1);
+    budget_reported.store(false);
+    failure_reported.store(false);
+}
 bool reconcile(const config::Flags& flags) {
     const auto current = configuration.load(std::memory_order_acquire);
     if (current && *current == flags) return !requested(flags) || installed;

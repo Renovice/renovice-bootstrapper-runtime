@@ -20,10 +20,12 @@ if ($Images.Count -eq 0) {
         if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $workspace) { throw 'ENGINE_DAMAGE CODEC GATE FAIL: WORKSPACE.json not found' }
         $workspace = $parent
     }
-    $Images = @(
+    $historical = @(
         (Join-Path $workspace 'work\native-analysis\inputs\wf-2026.08.19.11.06-cca46d60\Warframe.x64.exe'),
         (Join-Path $workspace 'work\research\U44-2026-09-27\client-before\Warframe.x64.exe')
-    ) + @(Get-GateClientImages $repo)
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    $Images = @($historical) + @(Get-GateClientImages $repo)
+    if ($Images.Count -eq 0) { throw 'ENGINE_DAMAGE CODEC GATE FAIL: no client images found' }
 }
 foreach ($image in $Images) {
     if (-not (Test-Path -LiteralPath $image -PathType Leaf)) { throw "ENGINE_DAMAGE CODEC GATE FAIL: image missing: $image" }

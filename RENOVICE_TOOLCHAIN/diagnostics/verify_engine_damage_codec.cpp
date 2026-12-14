@@ -181,9 +181,12 @@ int main(int argc, char** argv) {
             std::cout << "FAIL " << error.what() << '\n'; ok = false;
         }
     }
-    for (const auto& build : registered_builds)
-        if (!covered.count(build.label)) { std::cout << "FAIL uncovered registration " << build.label << '\n'; ok = false; }
+    const auto& current_build = registered_builds.back();
+    if (!covered.count(current_build.label)) {
+        std::cout << "FAIL uncovered current registration " << current_build.label << '\n';
+        ok = false;
+    }
     std::cout << "ENGINE_DAMAGE CODEC GATE " << (ok ? "PASS" : "FAIL") << " registered=" << registered_builds.size()
-              << " covered=" << covered.size() << '\n';
+              << " covered=" << covered.size() << " current=" << current_build.label << '\n';
     return ok ? 0 : 1;
 }

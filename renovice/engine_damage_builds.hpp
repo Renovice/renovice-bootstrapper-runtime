@@ -157,6 +157,9 @@ struct Layout {
     std::uint32_t value_flags = 0;             // flag byte
     std::uint8_t value_override_flag = 0;
     std::uint8_t value_cached_flag = 0;
+    std::uint32_t packet_source = 0;          // ee::Object** weak-ref holder (attacker avatar)
+    std::uint32_t packet_source_object = 0;   // ee::Object** weak-ref holder (weapon/ability object)
+    std::uint32_t packet_source_proc = 0;     // uint8_t sourceProcType (33 = direct hit in U45)
 };
 
 struct BuildRegistration {
@@ -400,6 +403,9 @@ inline constexpr std::array<BuildRegistration, 11> registered_builds{{
             0x30,
             0x10,
             0x20,
+            0x60,
+            0x290,
+            0x28c,
         },
     },
     {
@@ -424,6 +430,9 @@ inline constexpr std::array<BuildRegistration, 11> registered_builds{{
             0x30,
             0x10,
             0x20,
+            0x60,
+            0x290,
+            0x28c,
         },
     },
 }};

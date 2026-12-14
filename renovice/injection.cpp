@@ -72,6 +72,7 @@
 #include "../owf_config.hpp"
 #include "../owf_console.hpp"
 #include "../owf_luau.hpp"
+#include "injection_extensions.hpp"
 
 namespace renovice::injection
 {
@@ -14366,6 +14367,10 @@ TargetLoadBoundary inspect_target_load(void* descriptor) noexcept
 	}
 	boundary.key = replacements::body_key(std::string_view(
 		reinterpret_cast<const char*>(body), size));
+	if (boundary.pause_menu && boundary.key != 0)
+	{
+		ensure_dynamic_pause_top_menu_layout(boundary.key, body, size);
+	}
 	boundary.engine_param_module = inspect_engine_params
 		&& engine_params::module_wanted(boundary.key);
 	boundary.addon_target = inspect_addon_target
@@ -15266,7 +15271,7 @@ bool decorate_pause_initialize_assignment(
 		config::log(failure.str());
 		return false;
 	}
-	const PauseTopMenuLayout* const layout = pause_top_menu_layout(body_key);
+	const PauseTopMenuLayout* const layout = resolve_pause_top_menu_layout(body_key);
 	if (layout == nullptr)
 	{
 		std::ostringstream failure;
@@ -15512,7 +15517,7 @@ bool decorate_pause_menu_environment(
 		return false;
 	}
 	if (!pause_environment_publication_ready(
-		pause_top_menu_layout(body_key),
+		resolve_pause_top_menu_layout(body_key),
 		context.menu_options_is_table, environment,
 		context.initialize_environment, true, context.initialize_upvalues))
 	{
@@ -19863,170 +19868,8 @@ struct ModuleApiPublishContext
 };
 static_assert(std::is_trivially_copyable_v<ModuleApiPublishContext>);
 
-// _T.RENOVICE.labels.{set, clear, clearAll} — live localized string overrides
-// backed by OpenWF's owf_label_replacements (Preserves Label Replacements.pluto).
-bool labels_api_read_string_arg(
-	const luau_TValue& value,
-	std::size_t max_len,
-	std::string& out) noexcept
-{
-	if ((value.type != LUAU_STRING && value.type != deployed_string_tag)
-		|| value.value.as_uintptr == 0
-		|| diagnostics::bad_read_ptr(reinterpret_cast<void*>(value.value.as_uintptr), 0x18))
-	{
-		return false;
-	}
-	std::uint32_t length = 0;
-	std::memcpy(&length, reinterpret_cast<const void*>(value.value.as_uintptr + 0x14), 4);
-	if (length > max_len
-		|| diagnostics::bad_read_ptr(
-			reinterpret_cast<void*>(value.value.as_uintptr), 0x18 + length))
-	{
-		return false;
-	}
-	try
-	{
-		out.assign(reinterpret_cast<const char*>(value.value.as_uintptr + 0x18), length);
-		return true;
-	}
-	catch (...)
-	{
-		return false;
-	}
-}
-
-int labels_api_set(luau_State* state)
-{
-	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 2)
-	{
-		return 0;
-	}
-	std::string tag;
-	std::string text;
-	const bool ok = labels_api_read_string_arg(state->intop[0], 256, tag)
-		&& !tag.empty()
-		&& labels_api_read_string_arg(state->intop[1], 4096, text)
-		&& set_renovice_label_override(tag, text);
-	luau_TValue res{};
-	res.type = LUAU_BOOL;
-	res.value.as_bool = ok ? 1u : 0u;
-	push_stack_value(state, res);
-	return 1;
-}
-
-int labels_api_clear(luau_State* state)
-{
-	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 1)
-	{
-		return 0;
-	}
-	std::string tag;
-	const bool ok = labels_api_read_string_arg(state->intop[0], 256, tag)
-		&& !tag.empty()
-		&& clear_renovice_label_override(tag);
-	luau_TValue res{};
-	res.type = LUAU_BOOL;
-	res.value.as_bool = ok ? 1u : 0u;
-	push_stack_value(state, res);
-	return 1;
-}
-
-int labels_api_clear_all(luau_State* state)
-{
-	if (state == nullptr) return 0;
-	clear_all_renovice_label_overrides();
-	luau_TValue res{};
-	res.type = LUAU_BOOL;
-	res.value.as_bool = 1u;
-	push_stack_value(state, res);
-	return 1;
-}
-
-// _T.RENOVICE.server.{get, post} — generic local OpenWF server `/custom/*` HTTP bridge
-// (uses configured server_host/http_port/https_port; strictly scoped to `/custom/` routes).
-int server_api_execute(luau_State* state, const char* method)
-{
-	if (state == nullptr || state->intop == nullptr || luau_gettop(state) < 1
-		|| check_stack == nullptr || luau_pushstring == nullptr
-		|| check_stack(state, 3) == 0)
-	{
-		return 0;
-	}
-	std::string path;
-	std::string body;
-	bool valid = labels_api_read_string_arg(state->intop[0], 512, path)
-		&& path.rfind("/custom/", 0) == 0
-		&& path.find_first_of("\r\n ") == std::string::npos;
-	if (valid && luau_gettop(state) >= 2 && state->intop[1].type != LUAU_NIL)
-	{
-		valid = labels_api_read_string_arg(state->intop[1], 16384, body);
-	}
-	bool ok = false;
-	std::string response_body;
-	if (!valid)
-	{
-		response_body = "invalid-path-or-body";
-	}
-	else
-	{
-		try
-		{
-			const auto host = server_host + ":"
-				+ std::to_string(secure_connections ? https_port : http_port);
-			soup::HttpRequest request(method, host, path);
-			request.use_tls = secure_connections;
-			if (!body.empty() || std::strcmp(method, "POST") == 0)
-			{
-				request.setHeader("Content-Type", "application/json");
-				request.setPayload(body);
-			}
-			const auto response = request.execute();
-			if (response.has_value())
-			{
-				ok = response->status_code >= 200 && response->status_code < 300;
-				if (response->body.size() > 65536)
-				{
-					response_body.assign(response->body.data(), 65536);
-				}
-				else
-				{
-					response_body = response->body;
-				}
-			}
-			else
-			{
-				response_body = "no-response";
-			}
-		}
-		catch (const std::exception& e)
-		{
-			response_body = e.what();
-		}
-		catch (...)
-		{
-			response_body = "unknown-exception";
-		}
-	}
-	luau_TValue ok_val{};
-	ok_val.type = LUAU_BOOL;
-	ok_val.value.as_bool = ok ? 1u : 0u;
-	push_stack_value(state, ok_val);
-	if (luau_pushstring(state, response_body.c_str()) == nullptr)
-	{
-		return 1;
-	}
-	return 2;
-}
-
-int server_api_get(luau_State* state)
-{
-	return server_api_execute(state, "GET");
-}
-
-int server_api_post(luau_State* state)
-{
-	return server_api_execute(state, "POST");
-}
+// `_T.RENOVICE.{labels, server, damage}` implementations live in
+// `renovice/injection_extensions.cpp` (bound in `publish_module_api`).
 
 // Destructor-free: attaches `.module` and `.labels` onto the rooted `_T.RENOVICE` table.
 void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
@@ -20088,6 +19931,19 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 	luau_pushcclosurek(state, &server_api_post, "RENOVICE.server.post", 0, nullptr);
 	setfield(state, -2, "post");
 	setfield(state, -2, "server");
+	// Also attach `_T.RENOVICE.damage = { setCapture, drain, clear, isActive, saveRun }`
+	luau_createtable(state, 0, 5);
+	luau_pushcclosurek(state, &damage_api_set_capture, "RENOVICE.damage.setCapture", 0, nullptr);
+	setfield(state, -2, "setCapture");
+	luau_pushcclosurek(state, &damage_api_drain, "RENOVICE.damage.drain", 0, nullptr);
+	setfield(state, -2, "drain");
+	luau_pushcclosurek(state, &damage_api_clear, "RENOVICE.damage.clear", 0, nullptr);
+	setfield(state, -2, "clear");
+	luau_pushcclosurek(state, &damage_api_is_active, "RENOVICE.damage.isActive", 0, nullptr);
+	setfield(state, -2, "isActive");
+	luau_pushcclosurek(state, &damage_api_save_run, "RENOVICE.damage.saveRun", 0, nullptr);
+	setfield(state, -2, "saveRun");
+	setfield(state, -2, "damage");
 	getfield(state, -1, module_api::shared_module_field);
 	base = luau_restorestack(state, base_offset);
 	const bool exact = state->outtop == base + 2 && is_table(base[1].type);
@@ -20098,6 +19954,12 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 
 void publish_module_api(luau_State* state)
 {
+	bind_extension_vm_hooks(ExtensionVmHooks{
+		check_stack,
+		setfield,
+		&push_stack_value,
+		&native_damage_object_type,
+	});
 	ModuleApiPublishContext context;
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
 		state, &module_api_publish_leaf, &context);

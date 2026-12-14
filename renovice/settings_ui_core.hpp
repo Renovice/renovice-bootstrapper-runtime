@@ -656,8 +656,36 @@ inline bool shows_quick_pair(const settings::ValueDecl& declaration) noexcept
 	return declaration.quick_on_page && !declaration.quick.empty() && settings::editable_in_game(declaration);
 }
 
+// Inline binary switch: an editable 2-option enum whose options are exact
+// Off (0) / On (1) renders directly as a native CHECKBOX on its list page
+// (44 px uniform height, one-click toggle, no extra sub-page).
+inline bool is_binary_toggle(const settings::ValueDecl& declaration) noexcept
+{
+	if (declaration.type != settings::ValueType::Enum || declaration.options.size() != 2
+		|| !settings::editable_in_game(declaration) || !declaration.quick.empty())
+	{
+		return false;
+	}
+	bool has_off = false;
+	bool has_on = false;
+	for (const auto& opt : declaration.options)
+	{
+		const auto lbl = script_control::ascii_lower(clean(opt.label));
+		if (opt.value == 0.0 && (lbl == "off" || lbl == "no" || lbl == "disabled")) has_off = true;
+		else if (opt.value == 1.0 && (lbl == "on" || lbl == "yes" || lbl == "enabled")) has_on = true;
+	}
+	return has_off && has_on;
+}
+
 inline Row value_row(const PackageView& view, const settings::ValueDecl& declaration)
 {
+	if (is_binary_toggle(declaration))
+	{
+		return checkbox(row_text(declaration),
+			"value:" + folder_key(view.folder) + "/" + declaration.id,
+			current_value(view, declaration) != 0.0,
+			description(declaration));
+	}
 	Row row;
 	row.kind = RowKind::Button;
 	row.label = value_row_label(view, declaration);
@@ -1257,6 +1285,10 @@ inline std::string stage(
 			return "unknown-setting";
 		double number = 0.0;
 		if (value.kind == StagedValue::Kind::Number) number = value.number;
+		else if (value.kind == StagedValue::Kind::Bool && parsed.prefix == "value" && is_binary_toggle(*declaration))
+		{
+			number = value.boolean ? 1.0 : 0.0;
+		}
 		else if (value.kind == StagedValue::Kind::Text)
 		{
 			if (!parse_number_text(value.text, number)) return "not-a-number";

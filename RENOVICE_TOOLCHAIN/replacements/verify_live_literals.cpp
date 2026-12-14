@@ -902,7 +902,7 @@ int main(int argc, char** argv)
 	}
 	const std::filesystem::path work = argv[1];
 	const std::filesystem::path fixtures = argv[2];
-	const std::filesystem::path corpus = argv[3];
+	const std::filesystem::path corpus = std::string(argv[3]) == "-" ? std::filesystem::path() : std::filesystem::path(argv[3]);
 	const std::filesystem::path baked = std::string(argv[4]) == "-" ? std::filesystem::path() : std::filesystem::path(argv[4]);
 	Fixture fixture;
 	fixture.recipe = read_text(fixtures / "literals.json");
@@ -917,10 +917,13 @@ int main(int argc, char** argv)
 	ll::Recipes recipes;
 	settings::Declarations merged;
 	part2_recipe(fixture, recipes, merged);
-	part3_synthesis(recipes, merged, corpus, baked);
-	part4_scan(work, fixture, corpus);
-	part5_ui(recipes, merged, corpus);
-	part6_cross_module(fixture, recipes, corpus);  // R17
+	if (!corpus.empty())
+	{
+		part3_synthesis(recipes, merged, corpus, baked);
+		part4_scan(work, fixture, corpus);
+		part5_ui(recipes, merged, corpus);
+		part6_cross_module(fixture, recipes, corpus);  // R17
+	}
 	std::cout << (pass ? "LIVE LITERALS CHECKER PASS" : "LIVE LITERALS CHECKER FAIL") << '\n';
 	return pass ? 0 : 1;
 }

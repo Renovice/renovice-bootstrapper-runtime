@@ -262,6 +262,32 @@ int main(int argc, char** argv) {
             "per-read accessor check refuses a foreign codec at the slot");
     }
 
+    // 6. Generic opt-in Lua damage stream (`_T.RENOVICE.damage`) with Diagnostics=false.
+    {
+        use_build(current, current, {});
+        config::Flags diag_off;
+        diag_off.diagnostics_mode = config::DiagnosticsMode::off;
+        if (!reconcile(diag_off)) return 7;
+        captured.clear();
+        check(set_stream_capture(true) && is_stream_capture_active(),
+            "stream capture enables cleanly when Diagnostics=false");
+        Packet packet(current);
+        Target target;
+        bridge<0>(target.control.data(), packet.bytes.data());
+        const auto events = drain_stream(32);
+        check(captured.empty(),
+            "Diagnostics=false produces zero diagnostic log lines while stream is active");
+        check(events.size() == 1 && events[0].pool_complete
+                && events[0].health_loss == 133.0 && events[0].overguard_loss == 40.0
+                && events[0].pool_loss == 173.0 && events[0].main_type == 11
+                && events[0].raw == 502.5 && events[0].hit_damage == 502.5 && !events[0].killed,
+            "stream captures exact 133 HP + 40 OG = 173 pool loss, mainType=11, raw=502.5, hitDamage=502.5");
+        check(drain_stream(32).empty(), "drain empties the stream queue");
+        reset_budget();
+        check(is_stream_capture_active(), "F9 reset_budget preserves active stream capture armed by addon activate()");
+        check(set_stream_capture(false) && !is_stream_capture_active(), "explicit set_stream_capture(false) disables stream capture cleanly");
+    }
+
     if (failures) return 10;
     if (argc > 1) { std::ofstream log(argv[1]); for (const auto& line : accepted) log << line << '\n'; }
     std::cout << "NATIVE DAMAGE OBSERVER PASS registered builds=" << registered_builds.size()

@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "../../renovice/injection_core.hpp"
+#include "../../renovice/topmenu_layout_core.hpp"
 #include "../../renovice/de_proto_graph_u43.hpp"
 #include "../../renovice/addon_transaction.hpp"
 #include "../../renovice/addon_trace_policy.hpp"
@@ -1666,6 +1668,57 @@ int main(int argc, char** argv)
 		check(unsupported == 0, "no unsupported experimental modules staged");
 		std::cout << "INFO\tsupported_chunks=" << supported_count
 			<< " unsupported_chunks=" << unsupported << '\n';
+	}
+
+	{
+		// Dynamic TopMenu bytecode layout derivation (hotfix-proof ESC menu attach)
+		const unsigned char empty_buf[4]{};
+		const auto empty_res = derive_pause_top_menu_layout(0x1234ull, empty_buf, sizeof(empty_buf));
+		check(!empty_res.ok && empty_res.reason == "empty-or-too-small",
+			"dynamic TopMenu layout rejects tiny buffers fail-closed");
+
+		const unsigned char wrong_ver[32]{0x09, 0x03};
+		const auto wrong_res = derive_pause_top_menu_layout(0x1234ull, wrong_ver, sizeof(wrong_ver));
+		check(!wrong_res.ok && wrong_res.reason == "unsupported-container-version",
+			"dynamic TopMenu layout rejects non-0e03 buffers fail-closed");
+
+		const unsigned char truncated_u45[20]{0x0e, 0x03, 0x05, 0x7f};
+		const auto trunc_res = derive_pause_top_menu_layout(0x1234ull, truncated_u45, sizeof(truncated_u45));
+		check(!trunc_res.ok && !trunc_res.reason.empty(),
+			"dynamic TopMenu layout rejects truncated 0e03 buffers safely");
+
+		// If the workspace U45 stock TopMenu bytecode is present, prove exact derivation matches
+		// the certified 45.0.2 layout (key=0xa795348a2db39964, 24/15/60/59).
+		const std::filesystem::path stock_candidates[] = {
+			std::filesystem::path("../../../shared/corpus/de-luau-stock/Lotus_Interface_TopMenu.lua_B"),
+			std::filesystem::path("shared/corpus/de-luau-stock/Lotus_Interface_TopMenu.lua_B"),
+		};
+		for (const auto& cand : stock_candidates)
+		{
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(cand, ec)) continue;
+			std::ifstream in(cand, std::ios::binary);
+			std::vector<unsigned char> buf(
+				(std::istreambuf_iterator<char>(in)),
+				std::istreambuf_iterator<char>());
+			if (buf.empty()) continue;
+			std::uint64_t key = 1469598103934665603ull;
+			for (const unsigned char by : buf)
+			{
+				key ^= by;
+				key *= 1099511628211ull;
+			}
+			const auto live = derive_pause_top_menu_layout(key, buf.data(), buf.size());
+			const auto* known = pause_top_menu_layout(key);
+			check(live.ok && live.layout.top_menu_key == key
+					&& (known == nullptr
+						|| (live.layout.initialize_upvalues == known->initialize_upvalues
+							&& live.layout.initialize_builder_upvalue == known->initialize_builder_upvalue
+							&& live.layout.builder_upvalues == known->builder_upvalues
+							&& live.layout.builder_dispatch_upvalue == known->builder_dispatch_upvalue)),
+				"dynamic TopMenu layout derives exact upvalue indices from real stock Lotus_Interface_TopMenu.lua_B");
+			break;
+		}
 	}
 
 	std::cout << (pass ? "INJECTION CORE PASS" : "INJECTION CORE FAIL") << '\n';

@@ -904,15 +904,17 @@ std::string page_rule_problem(std::string_view id, const Page& page)
 				return "editor row on a list page";
 			if (row.kind == RowKind::Checkbox && !quick_page)
 			{
-				// R17: the on/off of a quick_on_page pair, followed by its kept-number BUTTON.
+				// R17: the on/off of a quick_on_page pair, followed by its kept-number BUTTON,
+				// OR an inline Off/On binary toggle (`value:<folder>/<id>`, 44 px uniform).
 				const auto slash = row.setting.find('/');
 				const std::string value_id = slash == std::string::npos ? std::string() : row.setting.substr(slash + 1);
+				const bool inline_binary = row.setting.rfind("value:", 0) == 0 && !value_id.empty();
 				const bool pair = row.setting.rfind("active:", 0) == 0 && !value_id.empty() && index + 1 < page.rows.size()
 					&& page.rows[index + 1].kind == RowKind::Button
 					&& (page.rows[index + 1].action.size() > value_id.size() + 1
 						&& page.rows[index + 1].action.compare(page.rows[index + 1].action.size() - value_id.size() - 1, value_id.size() + 1, "/" + value_id) == 0)
 					&& (page.rows[index + 1].action.rfind("open:qval:", 0) == 0 || page.rows[index + 1].action.rfind("open:val:", 0) == 0);
-				if (!pair) return "CHECKBOX outside Quick settings";
+				if (!pair && !inline_binary) return "CHECKBOX outside Quick settings";
 			}
 		}
 	}
