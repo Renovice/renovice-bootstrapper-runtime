@@ -91,7 +91,7 @@ struct BuildRegistration {
     std::array<ByteCheck, 8> checks;
 };
 
-inline constexpr std::array<BuildRegistration, 9> registered_builds{{
+inline constexpr std::array<BuildRegistration, 12> registered_builds{{
     {
         "44.0.2 2026.09.28.13.06",
         {"00cf876132443b8e2bcb7450d05c89d0f8695ec51c5881976f784233dbc94374",
@@ -483,6 +483,138 @@ inline constexpr std::array<BuildRegistration, 9> registered_builds{{
              "apply-param-key-then-value-contract-mismatch"},
             {0xfcd872,
              "8b480c498b1283f908741783f90a7409c7420c00000000eb1a488b00488b4858eb07488b00488b4810c7420c0700000048890a49830210",
+             "getfenv-function-env-contract-mismatch"},
+        }},
+    },
+    {
+        "45.x 2026.12.15.13.05",
+        {"c91f130144736d495be3ae4447baa383973d8247947197c63357aa57136dfed5", "81f2d076fed8d73b031f3513c9f2fd0c4fb48daf3c69959cccf73337bdb1a14f"},
+        0x192dd20,
+        0xaed008b8,
+        {
+            0x08, 0x18, 0x30,
+            0x10, 0x0c,
+            1, 3, 7, 8,
+            0x03, 0x10, 0x18,
+            15, 0x10, 0x88, 0xa8,
+            0x04, 0x06, 0x10, 0x30, 0x38, 0x20,
+            {0, 1},
+        },  // DE Luau / parameter-record layout: carried over from 45.0.2 2026.12.11.09.19
+        {{
+            {0x192dd20,
+             "48895c240848896c24104889742418574883ec30410fb64004498bd9498bf0488bea488bf983f80e0f87c3020000",
+             "push-value-prologue-or-type-dispatch-mismatch"},
+            {0x192e0d8,
+             "63dd920163dd9201",
+             "push-value-number-types-not-shared"},
+            {0x192dd63,
+             "4883fbff741948c1e305488bcf49035830f30f100be853b94bffe93e030000f3410f104810498d5810488bcfe83cb94bffe927030000",
+             "push-value-number-handler-mismatch"},
+            {0xde975d,
+             "488b07488b5c2448f30f11300f28742420c7400c03000000488307104883c4305fc3",
+             "lua-pushnumber-mismatch"},
+            {0xedd0b0,
+             "488b41088910c7400c010000004883410810c3",
+             "hash-key-push-mismatch"},
+            {0x43c9f0,
+             "b8b808d0ae4885d2741e660f1f440000440fb601488d49014433c04169c0930100014883ea0175e8f7d0c1c011c3",
+             "name-hash-seed-or-algorithm-mismatch"},
+            {0x12e1e8d,
+             "e85eab15ff8bd0488bcbe814b2bfff807e06007458488bcee8469000004533c08bd0488bcb488be8e816aba4ff488bcbe82ef40eff33"
+             "ff448bf84885ed74430f1f40004c8bcf4c8bc6498bd6488bcbe83fbe6400448d4701418bd7488bcbe8f0baeafe48ffc7483bfd72d8eb"
+             "1549c7c1ffffffff4c8bc6498bd6488bcbe811be6400",
+             "apply-param-key-then-value-contract-mismatch"},
+            {0x12f36a2,
+             "8b480c498b1283f908741783f90a7409c7420c00000000eb1a488b00488b4858eb07488b00488b4810c7420c0700000048890a498302"
+             "10",
+             "getfenv-function-env-contract-mismatch"},
+        }},
+    },
+    {
+        "45.x 2026.12.16.14.24",
+        {"793a5433f75e80880eb5a86f656d8812b177fc127bd9a8547c663ed614a824ac", "ccf0f272646277c46c9741917f591823b3d33f557b9d3f053b5332bf2aa6c04d"},
+        0x192d8b0,
+        0xaed008b8,
+        {
+            0x08, 0x18, 0x30,
+            0x10, 0x0c,
+            1, 3, 7, 8,
+            0x03, 0x10, 0x18,
+            15, 0x10, 0x88, 0xa8,
+            0x04, 0x06, 0x10, 0x30, 0x38, 0x20,
+            {0, 1},
+        },  // DE Luau / parameter-record layout: carried over from 45.x 2026.12.15.13.05
+        {{
+            {0x192d8b0,
+             "48895c240848896c24104889742418574883ec30410fb64004498bd9498bf0488bea488bf983f80e0f87c3020000",
+             "push-value-prologue-or-type-dispatch-mismatch"},
+            {0x192dc68,
+             "f3d89201f3d89201",
+             "push-value-number-types-not-shared"},
+            {0x192d8f3,
+             "4883fbff741948c1e305488bcf49035830f30f100be893caacffe93e030000f3410f104810498d5810488bcfe87ccaacffe927030000",
+             "push-value-number-handler-mismatch"},
+            {0x13fa42d,
+             "488b07488b5c2448f30f11300f28742420c7400c03000000488307104883c4305fc3",
+             "lua-pushnumber-mismatch"},
+            {0x14a7060,
+             "488b41088910c7400c010000004883410810c3",
+             "hash-key-push-mismatch"},
+            {0x276030,
+             "b8b808d0ae4885d2741e660f1f440000440fb601488d49014433c04169c0930100014883ea0175e8f7d0c1c011c3",
+             "name-hash-seed-or-algorithm-mismatch"},
+            {0x7dab6d,
+             "e8beb4a9ff8bd0488bcbe8e4c4cc00807e06007458488bcee88669ea004533c08bd0488bcb488be8e80677daff488bcbe81ec3c00033"
+             "ff448bf84885ed74430f1f40004c8bcf4c8bc6498bd6488bcbe8ef2c1501448d4701418bd7488bcbe8002efeff48ffc7483bfd72d8eb"
+             "1549c7c1ffffffff4c8bc6498bd6488bcbe8c12c1501",
+             "apply-param-key-then-value-contract-mismatch"},
+            {0xd5aaa2,
+             "8b480c498b1283f908741783f90a7409c7420c00000000eb1a488b00488b4858eb07488b00488b4810c7420c0700000048890a498302"
+             "10",
+             "getfenv-function-env-contract-mismatch"},
+        }},
+    },
+    {
+        "45.x 2026.12.17.14.04",
+        {"325245591ba316e006ab37dc9bbd4134d40bc874a408ff1feacb07d4065b7fe9", "9683b645df02e17acd437e1942d868a733354e6a31565d3c900717fd1f2df1d2"},
+        0x192f810,
+        0xaed008b8,
+        {
+            0x08, 0x18, 0x30,
+            0x10, 0x0c,
+            1, 3, 7, 8,
+            0x03, 0x10, 0x18,
+            15, 0x10, 0x88, 0xa8,
+            0x04, 0x06, 0x10, 0x30, 0x38, 0x20,
+            {0, 1},
+        },  // DE Luau / parameter-record layout: carried over from 45.x 2026.12.16.14.24
+        {{
+            {0x192f810,
+             "48895c240848896c24104889742418574883ec30410fb64004498bd9498bf0488bea488bf983f80e0f87c3020000",
+             "push-value-prologue-or-type-dispatch-mismatch"},
+            {0x192fbc8,
+             "53f8920153f89201",
+             "push-value-number-types-not-shared"},
+            {0x192f853,
+             "4883fbff741948c1e305488bcf49035830f30f100be8134dc4ffe93e030000f3410f104810498d5810488bcfe8fc4cc4ffe927030000",
+             "push-value-number-handler-mismatch"},
+            {0x157460d,
+             "488b07488b5c2448f30f11300f28742420c7400c03000000488307104883c4305fc3",
+             "lua-pushnumber-mismatch"},
+            {0x42a400,
+             "488b41088910c7400c010000004883410810c3",
+             "hash-key-push-mismatch"},
+            {0x97b160,
+             "b8b808d0ae4885d2741e660f1f440000440fb601488d49014433c04169c0930100014883ea0175e8f7d0c1c011c3",
+             "name-hash-seed-or-algorithm-mismatch"},
+            {0x140ff2d,
+             "e82eb256ff8bd0488bcbe8c4a401ff807e06007458488bcee8e6de2dff4533c08bd0488bcb488be8e8e689d7ff488bcbe8ae3485ff33"
+             "ff448bf84885ed74430f1f40004c8bcf4c8bc6498bd6488bcbe88ff85100448d4701418bd7488bcbe860673e0048ffc7483bfd72d8eb"
+             "1549c7c1ffffffff4c8bc6498bd6488bcbe861f85100",
+             "apply-param-key-then-value-contract-mismatch"},
+            {0x144ded2,
+             "8b480c498b1283f908741783f90a7409c7420c00000000eb1a488b00488b4858eb07488b00488b4810c7420c0700000048890a498302"
+             "10",
              "getfenv-function-env-contract-mismatch"},
         }},
     },

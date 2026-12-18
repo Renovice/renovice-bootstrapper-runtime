@@ -90,9 +90,13 @@ struct Target {
             if (!control_table[slot / 8])
                 control_table[slot / 8] = reinterpret_cast<std::uintptr_t>(shield_code.data());
         }
-        set_integer(target + f.health, 1000);
-        set_integer(reinterpret_cast<std::uintptr_t>(control.data()) + f.shield, 250);
-        set_integer(reinterpret_cast<std::uintptr_t>(control.data()) + f.overguard, 36816);
+        set_pools(1000, 250, 36816);
+    }
+    void set_pools(std::int32_t hp, std::int32_t sh, std::int32_t og) {
+        const auto f = fields_for(*image_build);
+        set_integer(reinterpret_cast<std::uintptr_t>(object.data()) + f.health, hp);
+        set_integer(reinterpret_cast<std::uintptr_t>(control.data()) + f.shield, sh);
+        set_integer(reinterpret_cast<std::uintptr_t>(control.data()) + f.overguard, og);
     }
 };
 struct Packet {
@@ -283,6 +287,19 @@ int main(int argc, char** argv) {
                 && events[0].raw == 502.5 && events[0].hit_damage == 502.5 && !events[0].killed,
             "stream captures exact 133 HP + 40 OG = 173 pool loss, mainType=11, raw=502.5, hitDamage=502.5");
         check(drain_stream(32).empty(), "drain empties the stream queue");
+        // Overkill clamp: 50 HP - 133 -> -83 must clamp health_loss to 50.0 (not 133.0) and mark killed=true.
+        Target low_hp;
+        low_hp.set_pools(50, 250, 36816);
+        bridge<0>(low_hp.control.data(), packet.bytes.data());
+        const auto ok_ev = drain_stream(32);
+        check(ok_ev.size() == 1 && ok_ev[0].health_loss == 50.0 && ok_ev[0].overguard_loss == 40.0
+                && ok_ev[0].pool_loss == 90.0 && ok_ev[0].killed,
+            "stream clamps negative-HP overkill to alive pool (50 HP + 40 OG = 90) and marks killed");
+        // Post-mortem corpse hit: target with 0 HP/SH/OG must emit zero stream events.
+        Target corpse;
+        corpse.set_pools(0, 0, 0);
+        bridge<0>(corpse.control.data(), packet.bytes.data());
+        check(drain_stream(32).empty(), "stream skips post-mortem corpse hits on already-dead targets");
         reset_budget();
         check(is_stream_capture_active(), "F9 reset_budget preserves active stream capture armed by addon activate()");
         check(set_stream_capture(false) && !is_stream_capture_active(), "explicit set_stream_capture(false) disables stream capture cleanly");

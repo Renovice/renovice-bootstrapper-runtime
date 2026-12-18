@@ -26,6 +26,12 @@ pub const ED_LAYOUT: [&str; 13] = [
     "value_cached_flag",
 ];
 
+pub const ED_LAYOUT_OPT: [&str; 3] = [
+    "packet_source",
+    "packet_source_object",
+    "packet_source_proc",
+];
+
 pub fn read_text(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
     let s = String::from_utf8(bytes).map_err(|e| format!("utf8 {}: {}", path.display(), e))?;
@@ -184,6 +190,23 @@ pub fn census_rows(repo: &Path, game_version: u32) -> Result<Vec<SignatureRow>, 
             seen.insert(pattern.clone(), ordinal + 1);
             let line_num = text[..m.start()].bytes().filter(|&b| b == b'\n').count() + 1;
             let commented = text[line_start..m.start()].trim_start().starts_with("//");
+            // Skip signatures strictly guarded by an immediately enclosing `game_version < GV(M, m, p)` below `game_version`.
+            let re_lt_gv = Regex::new(r"game_version\s*<\s*GV\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)").unwrap();
+            let prev_ctx_start = text[..line_start]
+                .rmatch_indices('\n')
+                .nth(3)
+                .map(|(idx, _)| idx + 1)
+                .unwrap_or(0);
+            let prev_ctx = &text[prev_ctx_start..line_start];
+            let dead_version_branch = re_lt_gv.captures(prev_ctx).is_some_and(|c| {
+                let maj: u32 = c[1].parse().unwrap_or(0);
+                let min: u32 = c[2].parse().unwrap_or(0);
+                let pat: u32 = c[3].parse().unwrap_or(0);
+                game_version >= maj * 10000 + min * 100 + pat
+            });
+            if dead_version_branch {
+                continue;
+            }
             rows.push(SignatureRow {
                 id: format!("{}#{}#{}", f, sha1_hex10(&pattern), ordinal),
                 file: f.clone(),
@@ -394,6 +417,14 @@ pub fn parse_engine_damage_builds(text: &str) -> Result<Vec<EngineDamageReg>, St
         for &k in &ED_LAYOUT {
             let v = next_int(&t, &mut i, &label)? as usize;
             layout.insert(k.to_string(), v);
+        }
+        for &k in &ED_LAYOUT_OPT {
+            if let Some(Tok::Int(v)) = t.get(i) {
+                layout.insert(k.to_string(), *v as usize);
+                i += 1;
+            } else {
+                break;
+            }
         }
         let digests = [d1, d2].into_iter().filter(|s| !s.is_empty()).collect();
         builds.push(EngineDamageReg {

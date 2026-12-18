@@ -3,12 +3,18 @@
 	"min_gv_for_overlay": { "$gv": "33.0.0" }, // Overlay is not working greatly in U15, U22.13.4.
 	"min_gv_for_scripting": { "$gv": "33.0.0" },
 	"toonew": { "$gv": "46.0.0" },
-    "supported_builds_45": ["2026.12.08.23.26", "2026.12.09.13.55", "2026.12.11.09.19"],
+    "supported_builds_45": ["2026.12.08.23.26", "2026.12.09.13.55", "2026.12.11.09.19", "2026.12.15.13.05", "2026.12.16.14.24", "2026.12.17.14.04"],
     "supported_client_sha256_45": [
 		"c9a5cbfebff77f1aa14d286b8aed26426d45d4bcd3455c03632472e34ac4219c", // 45.0.0 Tau (2026.12.08.23.26)
 		"8a0623402d2d4c2c6d363510ec295c80558cdb2b32e963f239c1af256f8fadcd", // 45.0.1 Tau (2026.12.09.13.55)
 		"02aafc1912cc877cb1ffc4402337cae785874f2cf8f0fb5db84e73279046f160", // 45.0.2 Tau (2026.12.11.09.19 Steam)
 		"9f65d630e275315a6e3f4a91e94dcafac7d2e6ac24900816c6028b327d948976", // 45.0.2 Tau (2026.12.11.09.19 DependentLoadFlags=0)
+		"c91f130144736d495be3ae4447baa383973d8247947197c63357aa57136dfed5", // 45.x (2026.12.15.13.05 auto-registered)
+		"81f2d076fed8d73b031f3513c9f2fd0c4fb48daf3c69959cccf73337bdb1a14f", // 45.x (2026.12.15.13.05 auto-registered)
+		"793a5433f75e80880eb5a86f656d8812b177fc127bd9a8547c663ed614a824ac", // 45.x (2026.12.16.14.24 auto-registered)
+		"ccf0f272646277c46c9741917f591823b3d33f557b9d3f053b5332bf2aa6c04d", // 45.x (2026.12.16.14.24 auto-registered)
+		"325245591ba316e006ab37dc9bbd4134d40bc874a408ff1feacb07d4065b7fe9", // 45.x (2026.12.17.14.04 Steam)
+		"9683b645df02e17acd437e1942d868a733354e6a31565d3c900717fd1f2df1d2", // 45.x (2026.12.17.14.04 DependentLoadFlags=0)
 	],
     // 2026.09.28.13.06 = Hotfix 44.0.2. Every version44 signature, the native-name seed, the Luau
     // dispatch body and all 14 bound stock modules were re-verified against it (2026-09-29).

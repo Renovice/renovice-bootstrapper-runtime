@@ -2,6 +2,7 @@
 #include "config_core.hpp"
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace renovice::engine_damage {
@@ -62,4 +63,5 @@ std::uint64_t stream_epoch_ms() noexcept;
 std::vector<HitEvent> drain_stream(std::size_t max_events = 256);
 using TypeResolver = std::string(*)(std::uintptr_t);
 void set_type_resolver(TypeResolver resolver) noexcept;
+void set_executable_digest(std::string_view digest) noexcept;
 }

@@ -1,7 +1,7 @@
 //! ENGINE_DAMAGE registration derived from game code from scratch.
 
 use crate::image::{scan_bytes, Image};
-use crate::source::{name_hash, Codec, EngineDamageReg, ED_LAYOUT};
+use crate::source::{name_hash, Codec, EngineDamageReg, ED_LAYOUT, ED_LAYOUT_OPT};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -532,6 +532,13 @@ pub fn derive(img: &Image, handlers: [usize; 3], seed: u32) -> (Option<EngineDam
         health_slot
     ));
 
+    // U45+ DamagePacket (`packet_value == 0x70`) carries source avatar (`0x60`), weapon/ability (`0x290`), and procType (`0x28c`).
+    if layout.get("packet_value").copied() == Some(0x70) {
+        layout.entry("packet_source".to_string()).or_insert(0x60);
+        layout.entry("packet_source_object".to_string()).or_insert(0x290);
+        layout.entry("packet_source_proc".to_string()).or_insert(0x28c);
+    }
+
     let reg = EngineDamageReg {
         label: String::new(),
         digests: Vec::new(),
@@ -637,6 +644,11 @@ pub fn row_cpp(label: &str, digests: &[String], reg: &EngineDamageReg) -> String
     for k in ED_LAYOUT {
         let v = reg.layout.get(k).copied().unwrap_or(0);
         lines.push(format!("            0x{:02x},", v));
+    }
+    for k in ED_LAYOUT_OPT {
+        if let Some(&v) = reg.layout.get(k) {
+            lines.push(format!("            0x{:02x},", v));
+        }
     }
     lines.push("        },".to_string());
     lines.push("    },".to_string());

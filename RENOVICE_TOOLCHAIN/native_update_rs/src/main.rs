@@ -457,7 +457,10 @@ fn main_inner(args: Args) -> Result<(i32, Value), String> {
             .iter()
             .flat_map(|b| b.digests.iter().map(|s| s.as_str()))
             .collect();
-        if let Some(i) = loaded_refs.iter().position(|img| img.sha256 == new_img.sha256) {
+        if let Some(i) = loaded_refs
+            .iter()
+            .position(|img| img.sha256 == new_img.sha256 && certified.contains(&img.sha256))
+        {
             (i, "the installed image itself is a stored certified reference".to_string())
         } else {
             let best = loaded_refs

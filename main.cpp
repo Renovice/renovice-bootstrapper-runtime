@@ -4,6 +4,7 @@
 #include "renovice/content_overlay.hpp"
 #include "renovice/application_frame_profile.hpp"
 #include "renovice/de_vm_authority.hpp"
+#include "renovice/engine_damage.hpp"
 #include "renovice/engine_params.hpp"
 #include "renovice/injection.hpp"
 #include "renovice/packages.hpp"
@@ -5289,7 +5290,7 @@ static SOUP_FORCEINLINE void create_all_hooks()
 			SIG_INST("40 55 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 80 01 00 00 48 8B 81");
 			anticheat_sideloading_check = Module(nullptr).range.scan(sig_inst).as<void*>();
 		}
-		else
+		else if (game_version < GV(41, 0, 0))
 		{
 			SIG_INST("40 55 56 41 54 41 55 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 70 01 00 00");
 			anticheat_sideloading_check = Module(nullptr).range.scan(sig_inst).as<void*>();
@@ -5898,8 +5899,9 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 				{
 					executable_sha256_hex = string::bin2hexLower(
 						sha256::hash(executable_reader));
-					// R16: the exact-image key of the ENGINE_PARAM_OVERRIDE registration.
+					// R16: the exact-image key of the ENGINE_PARAM_OVERRIDE & ENGINE_DAMAGE registrations.
 					renovice::engine_params::set_executable_digest(executable_sha256_hex);
+					renovice::engine_damage::set_executable_digest(executable_sha256_hex);
 					supported_executable_hash_43 =
 						g_client_tunables.isStringInArray(
 							game_version >= GV(45, 0, 0) ? joaat::compileTimeHash("supported_client_sha256_45")

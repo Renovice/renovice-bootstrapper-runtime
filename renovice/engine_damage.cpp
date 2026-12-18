@@ -50,6 +50,11 @@ constexpr std::size_t max_stream_events = 512;
 std::atomic<std::uint64_t> sequence = 0, generation = 0;
 std::atomic_bool budget_reported = false, failure_reported = false;
 bool installed = false;
+#if !defined(RENOVICE_ENGINE_DAMAGE_TEST)
+bool install_attempted = false;
+#endif
+std::mutex digest_mutex;
+std::string cached_executable_digest;
 // Exact running build (engine_damage_builds.hpp) and its install-time codec
 // admission. Process-owned: set once by install(), before `enabled`.
 std::atomic<const BuildRegistration*> registration = nullptr;
@@ -174,7 +179,7 @@ void reason(std::ostream& out, const char* before, const char* after = nullptr) 
 }
 std::optional<double> loss(const std::optional<double>& before, const std::optional<double>& after) {
     if (!before || !after) return {};
-    return (std::max)(0.0, *before - *after);
+    return (std::max)(0.0, (std::max)(0.0, *before) - (std::max)(0.0, *after));
 }
 void emit(const char* phase, std::uint64_t id, std::uint64_t parent,
     std::uint64_t capture_generation, std::size_t slot,
@@ -342,7 +347,10 @@ void adapter(std::size_t slot, void* control_pointer, void* packet_pointer, bool
             : (raw.value.has_value() && *raw.value > 0.0 ? (*raw.value * elem_scale) : 0.0);
         const double hit_dmg = (std::max)(total_loss, eval_total);
         const bool has_raw = raw.value.has_value() && std::isfinite(*raw.value) && *raw.value > 0.0;
-        if (total_loss > 0.0 || hit_dmg > 0.0) {
+        const bool already_dead = before.health.value.has_value() && *before.health.value <= 0.0
+            && (!before.shield.value.has_value() || *before.shield.value <= 0.0)
+            && (!before.overguard.value.has_value() || *before.overguard.value <= 0.0);
+        if (!already_dead && (total_loss > 0.0 || hit_dmg > 0.0)) {
             HitEvent ev;
             ev.tick_ms = GetTickCount64();
             ev.target = target;
@@ -436,6 +444,7 @@ void report_codec_admission(const BuildRegistration& build, const CodecAdmission
         config::DiagnosticsMode::errors);
 }
 bool install() {
+    if (installed) return true;
 #if defined(RENOVICE_ENGINE_DAMAGE_TEST)
     // The standalone harness exercises the production observer and ABI with
     // deterministic fake stock functions and selects `registration` itself;
@@ -447,11 +456,20 @@ bool install() {
     installed = true;
     return true;
 #else
-    wchar_t image_path[32768]{};
-    if (!GetModuleFileNameW(nullptr, image_path, 32768)) return false;
-    soup::FileReader image{std::filesystem::path(image_path)};
-    if (!image.s) return false;
-    const auto digest = soup::string::bin2hexLower(soup::sha256::hash(image));
+    if (install_attempted) return false;
+    install_attempted = true;
+    std::string digest;
+    {
+        std::lock_guard lock(digest_mutex);
+        digest = cached_executable_digest;
+    }
+    if (digest.empty()) {
+        wchar_t image_path[32768]{};
+        if (!GetModuleFileNameW(nullptr, image_path, 32768)) return false;
+        soup::FileReader image{std::filesystem::path(image_path)};
+        if (!image.s) return false;
+        digest = soup::string::bin2hexLower(soup::sha256::hash(image));
+    }
     // Exact executable -> exact RVAs, codecs and layout (engine_damage_builds.hpp).
     // Sideloadify 1.1.0 leaves executable code identical, so each build lists its
     // Steam and sideloadified digest with the same entry. Unknown builds fail closed.
@@ -621,4 +639,10 @@ bool reconcile(const config::Flags& flags) {
     return true;
 }
 void set_type_resolver(TypeResolver resolver) noexcept { type_resolver.store(resolver, std::memory_order_release); }
+void set_executable_digest(std::string_view digest) noexcept {
+    try {
+        std::lock_guard lock(digest_mutex);
+        cached_executable_digest.assign(digest);
+    } catch (...) {}
+}
 }
