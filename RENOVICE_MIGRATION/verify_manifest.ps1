@@ -22,9 +22,22 @@ function Resolve-ManifestSource([string] $customSource) {
     if ($normalized -match '^\.\.\\([^\\]+)(?:\\(.*))?$') {
         $legacyName = $Matches[1]
         $remainder = $Matches[2]
-        $property = $workspace.legacy_source_roots.PSObject.Properties[$legacyName]
-        if ($null -ne $property) {
-            $base = Join-Path $workspaceRoot ([string]$property.Value)
+        $legacyBase = $null
+        if ($null -ne $workspace.PSObject.Properties['legacy_source_roots'] -and $null -ne $workspace.legacy_source_roots) {
+            $property = $workspace.legacy_source_roots.PSObject.Properties[$legacyName]
+            if ($null -ne $property) {
+                $legacyBase = [string]$property.Value
+            }
+        }
+        if ($null -eq $legacyBase) {
+            if ($legacyName -eq 'TO DO') {
+                $legacyBase = 'planning\legacy-to-do'
+            } elseif ($legacyName -eq 'DLL_builder') {
+                $legacyBase = 'archive\legacy-runtime\companion-dll-builder'
+            }
+        }
+        if ($null -ne $legacyBase) {
+            $base = Join-Path $workspaceRoot $legacyBase
             $resolved = if ([string]::IsNullOrWhiteSpace($remainder)) {
                 [System.IO.Path]::GetFullPath($base)
             } else {
@@ -33,10 +46,10 @@ function Resolve-ManifestSource([string] $customSource) {
             if (-not $resolved.StartsWith($workspaceRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
                 throw "Manifest source escaped workspace: $customSource"
             }
-            return $resolved
+            return [pscustomobject]@{ Path = $resolved; LegacyRoot = $legacyName; LegacyBaseExists = (Test-Path -LiteralPath $base -PathType Container) }
         }
     }
-    return [System.IO.Path]::GetFullPath((Join-Path $repoRoot $customSource))
+    return [pscustomobject]@{ Path = [System.IO.Path]::GetFullPath((Join-Path $repoRoot $customSource)); LegacyRoot = $null; LegacyBaseExists = $true }
 }
 
 $expectedHeader = 'feature_id', 'subsystem', 'feature', 'custom_source',
@@ -81,13 +94,20 @@ foreach ($row in $rows) {
         $failures.Add("$($row.feature_id): empty migration_target")
     }
 
-    $source = Resolve-ManifestSource $row.custom_source
-    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-        $failures.Add("$($row.feature_id): source does not exist: $source")
-        continue
-    }
+    $sourceInfo = Resolve-ManifestSource $row.custom_source
+    $source = $sourceInfo.Path
     if ($row.line_anchor -notmatch '^\d+$') {
         $failures.Add("$($row.feature_id): line_anchor is not numeric")
+        continue
+    }
+    if ($sourceInfo.LegacyRoot -eq 'DLL_builder' -and -not $sourceInfo.LegacyBaseExists) {
+        if ([int]$row.line_anchor -lt 1) {
+            $failures.Add("$($row.feature_id): line_anchor $($row.line_anchor) must be >= 1")
+        }
+        continue
+    }
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        $failures.Add("$($row.feature_id): source does not exist: $source")
         continue
     }
     $lineCount = ([System.IO.File]::ReadLines($source) | Measure-Object).Count

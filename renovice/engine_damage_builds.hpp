@@ -172,7 +172,7 @@ struct BuildRegistration {
     Layout layout;
 };
 
-inline constexpr std::array<BuildRegistration, 14> registered_builds{{
+inline constexpr std::array<BuildRegistration, 15> registered_builds{{
     {
         "43 2026.08.19.11.06",
         {"cca46d604a498cd95f0d28e3e8f3eee8833f5d362666a8e5c820c535f7c2af93", ""},
@@ -494,6 +494,32 @@ inline constexpr std::array<BuildRegistration, 14> registered_builds{{
         0x14a28c0,
         {2, 0x299a396a, CodecKind::RolXorSar4},
         {18, 0x921cbd24, CodecKind::RorAddSubSar4},
+        {
+            0x28,
+            0x350,
+            0x2d0,
+            0x340,
+            0x00,
+            0x70,
+            0x0c,
+            0x14,
+            0x20,
+            0x24,
+            0x30,
+            0x10,
+            0x20,
+            0x60,
+            0x290,
+            0x28c,
+        },
+    },
+    {
+        "45.x 2026.12.18.12.51",
+        {"889fb646affd885683ad1eb35e8661b9702c33d2063e3c0e6600d05ef6851135", "ac8967cb12a85d2cab0d610173d902fb0a627fca67c1c936350d0d01ed631735"},
+        {0xc49c70, 0xe94890, 0x9ec560},
+        0xa61a50,
+        {10, 0xb3e791be, CodecKind::RolSubXor, 4},
+        {3, 0xf41f056f, CodecKind::RorAddSub, 5},
         {
             0x28,
             0x350,

@@ -8,6 +8,7 @@
 #include "callback_runtime_bytecode.hpp"
 #include "automatic_damage_runtime_bytecode.hpp"
 #include "engine_damage.hpp"
+#include "native_plugins.hpp"
 #include "engine_params.hpp"
 #include "addon_trace_policy.hpp"
 #include "caster_diagnostic_budget.hpp"
@@ -21,7 +22,6 @@
 #include "packages.hpp"
 #include "replacement_settings.hpp"
 #include "replacements.hpp"
-#include "riven.hpp"
 #include "script_control.hpp"
 #include "settings_ui_core.hpp"
 #include "swf.hpp"
@@ -19944,6 +19944,8 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 	luau_pushcclosurek(state, &damage_api_save_run, "RENOVICE.damage.saveRun", 0, nullptr);
 	setfield(state, -2, "saveRun");
 	setfield(state, -2, "damage");
+	// Also attach any `_T.RENOVICE.<namespace>` tables registered by standalone NativeCode plugins
+	native_plugins::publish_lua_namespaces(state);
 	getfield(state, -1, module_api::shared_module_field);
 	base = luau_restorestack(state, base_offset);
 	const bool exact = state->outtop == base + 2 && is_table(base[1].type);
@@ -19959,6 +19961,12 @@ void publish_module_api(luau_State* state)
 		setfield,
 		&push_stack_value,
 		&native_damage_object_type,
+	});
+	native_plugins::bind_vm_hooks(native_plugins::HostVmHooks{
+		check_stack,
+		setfield,
+		&push_stack_value,
+		&labels_api_read_string_arg,
 	});
 	ModuleApiPublishContext context;
 	const auto protected_result = de_vm_authority::run_current_vm_protected(
@@ -20997,7 +21005,6 @@ void drain(luau_State* state)
 		packages::discard_prepared_reload();
 		swf::discard_prepared_reload();
 		replacements::discard_prepared_reload();
-		riven::discard_prepared_gate();
 	};
 	auto commit_prepared = [state]
 	{
@@ -21007,6 +21014,7 @@ void drain(luau_State* state)
 			config::error("RENOVICE diagnostics lifecycle reconcile FAIL");
 		}
 		engine_damage::reset_budget();
+		native_plugins::notify_f9_reload();
 		caster_stats_budget_used.store(0, std::memory_order_relaxed);
 		caster_calculation_budget_used.store(0, std::memory_order_relaxed);
 		caster_hud_budget_used.store(0, std::memory_order_relaxed);
@@ -21083,7 +21091,6 @@ void drain(luau_State* state)
 		replacement_settings::commit(packages::candidate(), "F9");
 		swf::commit_prepared_reload();
 		replacements::commit_prepared_reload();
-		riven::commit_prepared_gate();
 		if (const auto cb = reload_commit_callback.load(std::memory_order_acquire); cb != nullptr)
 		{
 			try
@@ -21140,12 +21147,8 @@ void drain(luau_State* state)
 			reject_prepared_member("RENOVICE F9 Lua replacement reload rejected: previous snapshot retained");
 			transaction_valid = false;
 		}
-		// R5: the Riven lock is an optional capability; its gate file never
-		// rejects the transaction. Before R5 an absent riven_lock.cfg (the
-		// normal "off" state) failed this step on MSVC and every F9 rolled
-		// back (live 2026-09-30: settings, Ice Wave and Missions never
-		// re-activated after F9).
-		if (transaction_valid) riven::prepare_gate_reload();
+		// R5: Riven lock is now a standalone NativeCode plugin (RenoviceRivenLock.dll) notified via
+		// native_plugins::notify_f9_reload() on commit, so an absent riven_lock.cfg can never reject F9.
 		if (transaction_valid
 			&& !scan_snapshot(candidate, candidate_target_keys, candidate_optional_bridges))
 		{

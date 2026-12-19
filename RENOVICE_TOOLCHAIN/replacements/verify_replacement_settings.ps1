@@ -282,7 +282,7 @@ $drainAt = Index $loader 'replacements::drain_pending_for_vm(state);'
 $publishAt = Index $loader 'publish_replacement_settings_accessor('
 Require ($drainAt -gt 0 -and $publishAt -gt $drainAt -and (Index $loader 'if (vm_loader_may_drain_pending(lua_execution_depth)') -lt $drainAt) 'the load call site is inside the non-nested loader boundary block'
 Require ($loader.Contains('if (result && replacements::completed_replacement_load(') -and (Index $loader 'LoaderDetourDisposition::RethrowStockError') -lt $publishAt) 'only after a successful stock Loader (never after a stock error) and only when replacement bytes were undumped'
-$commit = Get-Region $injection 'auto commit_prepared = [state]' 'riven::commit_prepared_gate();' 'F9 commit'
+$commit = Get-Region $injection 'auto commit_prepared = [state]' 'if (const auto cb = reload_commit_callback.load(std::memory_order_acquire); cb != nullptr)' 'F9 commit'
 Require ((Index $commit 'packages::commit_prepared_reload();') -lt (Index $commit 'replacement_settings::commit(packages::candidate(), "F9");') -and (Index $commit 'replacement_settings::commit(') -lt (Index $commit 'replacements::commit_prepared_reload();')) 'F9: the snapshot is published right after the package commit, before the replacement map'
 Require ($injectionHeader.Contains('void publish_replacement_settings_accessor(')) 'publish is declared for the replacement refresh path'
 

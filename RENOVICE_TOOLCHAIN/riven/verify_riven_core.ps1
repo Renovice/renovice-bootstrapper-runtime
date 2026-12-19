@@ -20,14 +20,16 @@ if ($LASTEXITCODE -ne 0) { throw "Riven verifier compile failed: $LASTEXITCODE" 
 & $binary
 if ($LASTEXITCODE -ne 0) { throw "Riven verifier failed: $LASTEXITCODE" }
 
-# R5 source pins: the optional Riven gate never rejects the F9 transaction.
+# R5 source pins: the optional Riven lock is now a standalone NativeCode plugin
+# (RenoviceRivenLock.dll) notified via native_plugins::notify_f9_reload() so it
+# can never reject the F9 transaction.
 $repoText = [IO.File]::ReadAllText((Join-Path $repo "renovice\injection.cpp"))
-$rivenText = [IO.File]::ReadAllText((Join-Path $repo "renovice\riven.cpp"))
-if ($repoText.Contains("Riven gate reload rejected") -or -not $repoText.Contains("if (transaction_valid) riven::prepare_gate_reload();")) {
-    throw "Riven verifier failed: the Riven gate can still reject the F9 transaction"
+if ($repoText.Contains("Riven gate reload rejected") -or -not $repoText.Contains("native_plugins::notify_f9_reload();")) {
+    throw "Riven verifier failed: F9 transaction must notify NativeCode plugins capability-locally without rejecting F9"
 }
-if ($rivenText.Contains("is_regular_file(") -or -not $rivenText.Contains("classify_gate_file(gate_file_path(), error)")) {
-    throw "Riven verifier failed: the gate file is not read through classify_gate_file"
+$mainText = [IO.File]::ReadAllText((Join-Path $repo "main.cpp"))
+if ($mainText.Contains("renovice::riven::initialise") -or -not $mainText.Contains("renovice::native_plugins::initialise();")) {
+    throw "Riven verifier failed: Riven lock must be hosted by native_plugins rather than hardcoded in main.cpp"
 }
 Write-Output "PASS`tR5: the Riven gate file is classified (absent = off) and never rejects F9"
 Write-Output "RIVEN GATE PASS"

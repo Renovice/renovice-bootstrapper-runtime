@@ -5,12 +5,12 @@
 #include "renovice/application_frame_profile.hpp"
 #include "renovice/de_vm_authority.hpp"
 #include "renovice/engine_damage.hpp"
+#include "renovice/native_plugins.hpp"
 #include "renovice/engine_params.hpp"
 #include "renovice/injection.hpp"
 #include "renovice/packages.hpp"
 #include "renovice/replacement_settings.hpp"
 #include "renovice/replacements.hpp"
-#include "renovice/riven.hpp"
 #include "renovice/object_reflection.hpp"
 #include "renovice/script_control.hpp"
 #include "renovice/swf.hpp"
@@ -3431,10 +3431,7 @@ static SOUP_FORCEINLINE void create_all_hooks()
 			{
 				conout << "RENOVICE content overlay failed closed; stock Cache.Windows assets remain active." << std::endl;
 			}
-			if (!renovice::riven::initialise())
-			{
-				conout << "RENOVICE Riven lock failed closed; stock Riven UI remains active." << std::endl;
-			}
+			// Riven Stat Lock migrated out of WTSAPI32.dll into standalone NativeCode plugin RenoviceRivenLock.dll.
 			renovice::injection::set_safe_runtime_tick(
 				&drain_renovice_transactions_at_de_vm_return);
 			renovice::injection::set_safe_runtime_control_poll(
@@ -3454,6 +3451,10 @@ static SOUP_FORCEINLINE void create_all_hooks()
 			{
 				conout << "RENOVICE Lua replacements were requested but could not be activated; the replacement subsystem remains disabled." << std::endl;
 			}
+			// NATIVE_PLUGINS_V1: Optional native C/C++/Rust plugins in OpenWF/NativeCode/{Addons,Replacements}
+			// and bundled Packages/<Mod>/*.native.dll. Installed after all mandatory base lanes so any
+			// plugin failure stays strictly capability-local.
+			renovice::native_plugins::initialise();
 		}
 	}
 
@@ -5902,6 +5903,7 @@ BOOL APIENTRY DllMain(HMODULE hmod, DWORD reason, PVOID)
 					// R16: the exact-image key of the ENGINE_PARAM_OVERRIDE & ENGINE_DAMAGE registrations.
 					renovice::engine_params::set_executable_digest(executable_sha256_hex);
 					renovice::engine_damage::set_executable_digest(executable_sha256_hex);
+					renovice::native_plugins::set_executable_digest(executable_sha256_hex);
 					supported_executable_hash_43 =
 						g_client_tunables.isStringInArray(
 							game_version >= GV(45, 0, 0) ? joaat::compileTimeHash("supported_client_sha256_45")

@@ -44,7 +44,12 @@ while ($workspace -and -not (Test-Path -LiteralPath (Join-Path $workspace 'WORKS
 }
 Require ($null -ne $workspace) 'workspace root (WORKSPACE.json) found'
 $workspaceJson = Get-Content -LiteralPath (Join-Path $workspace 'WORKSPACE.json') -Raw | ConvertFrom-Json
-$editorCopy = Join-Path $workspace (Join-Path $workspaceJson.repos.ability_editor 'include\renovice\live_literal_patch_core.hpp')
+$abilityEditorRel = if ($workspaceJson.repos.PSObject.Properties['apps'] -and $workspaceJson.repos.apps.PSObject.Properties['ability_editor']) {
+    $workspaceJson.repos.apps.ability_editor
+} else {
+    $workspaceJson.repos.ability_editor
+}
+$editorCopy = Join-Path $workspace (Join-Path $abilityEditorRel 'include\renovice\live_literal_patch_core.hpp')
 if (Test-Path -LiteralPath $editorCopy -PathType Leaf) {
     Require ((Get-FileHash -LiteralPath $editorCopy -Algorithm SHA256).Hash.ToLowerInvariant() -eq $coreSha) 'ability-editor copy of the shared core is byte-identical'
 }

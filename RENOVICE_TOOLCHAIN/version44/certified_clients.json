@@ -154,5 +154,19 @@
     "undump_raw": "192fd30",
     "undump_rva": "1930930",
     "version": "2026.12.17.14.04"
+  },
+  {
+    "family": 45,
+    "sha256": "889fb646affd885683ad1eb35e8661b9702c33d2063e3c0e6600d05ef6851135",
+    "undump_raw": "192f880",
+    "undump_rva": "1930480",
+    "version": "2026.12.18.12.51"
+  },
+  {
+    "family": 45,
+    "sha256": "ac8967cb12a85d2cab0d610173d902fb0a627fca67c1c936350d0d01ed631735",
+    "undump_raw": "192f880",
+    "undump_rva": "1930480",
+    "version": "2026.12.18.12.51"
   }
 ]

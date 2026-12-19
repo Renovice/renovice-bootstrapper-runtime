@@ -66,6 +66,7 @@ const OFFLINE_GATES: &[GateSpec] = &[
     GateSpec { label: "verify_script_settings_bridges", rel_script: "RENOVICE_TOOLCHAIN\\scripts_ui\\verify_script_settings_bridges.ps1", args: &[] },
     GateSpec { label: "verify_injection_core", rel_script: "RENOVICE_TOOLCHAIN\\injection\\verify_injection_core.ps1", args: &[] },
     GateSpec { label: "verify_config_core", rel_script: "RENOVICE_TOOLCHAIN\\config\\verify_config_core.ps1", args: &[] },
+    GateSpec { label: "verify_native_plugins_core", rel_script: "RENOVICE_TOOLCHAIN\\native_plugins\\verify_native_plugins_core.ps1", args: &[] },
     GateSpec { label: "verify_riven_core", rel_script: "RENOVICE_TOOLCHAIN\\riven\\verify_riven_core.ps1", args: &[] },
     GateSpec { label: "verify_native_damage", rel_script: "RENOVICE_TOOLCHAIN\\diagnostics\\verify_native_damage.ps1", args: &[] },
     GateSpec { label: "verify_engine_damage_codec", rel_script: "RENOVICE_TOOLCHAIN\\diagnostics\\verify_engine_damage_codec.ps1", args: &[] },

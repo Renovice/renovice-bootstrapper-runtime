@@ -232,6 +232,32 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if ref_hits.len() > 1 {
+                let tokens = pattern_tokens(&row.pattern);
+                let is_rip_mov_lea = tokens.len() >= 7
+                    && matches!(tokens[0], Some(0x48 | 0x4C))
+                    && matches!(tokens[1], Some(0x8B | 0x8D))
+                    && matches!(tokens[2], Some(m) if (m & 0xC7) == 0x05)
+                    && tokens[3..7].iter().all(|t| t.is_none());
+                if is_rip_mov_lea && !new_hits.is_empty() {
+                    let ref_tgts: BTreeSet<usize> = ref_hits.iter().map(|&r| self.ref_img.rel32_target(r + 3)).collect();
+                    let new_tgts: BTreeSet<usize> = new_hits.iter().map(|&h| self.new_img.rel32_target(h + 3)).collect();
+                    if ref_tgts.len() == 1 && new_tgts.len() == 1 {
+                        let rt = *ref_tgts.iter().next().unwrap();
+                        let nt = *new_tgts.iter().next().unwrap();
+                        let st = if rt == nt { "unchanged" } else { "auto" };
+                        self.items.push(json!({
+                            "id": row.id, "kind": "signature", "feature": feature, "scope": scope,
+                            "status": st, "edit": "none", "strategy": "rip-target", "ref_rva": rt, "new_rva": nt,
+                            "source": src_obj, "pattern": row.pattern, "ref_count": ref_hits.len(), "new_count": new_hits.len(),
+                            "evidence": [format!(
+                                "multi-match row ({} ref -> {} new): all matches resolve to a single unique RIP target 0x{:x} -> 0x{:x}",
+                                ref_hits.len(), new_hits.len(), rt, nt
+                            )],
+                            "reason": ""
+                        }));
+                        continue;
+                    }
+                }
                 let st = if new_hits.len() == ref_hits.len() { "unchanged" } else { "review" };
                 self.items.push(json!({
                     "id": row.id, "kind": "signature", "feature": feature, "scope": scope,
