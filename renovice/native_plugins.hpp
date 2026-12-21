@@ -30,7 +30,8 @@ void initialise() noexcept;
 
 // Publishes all plugin-registered `_T.RENOVICE.<namespace>` tables onto the
 // table currently at stack top (`_T.RENOVICE`) during `module_api_publish_leaf`.
-void publish_lua_namespaces(luau_State* state) noexcept;
+// Returns the number of namespaces published.
+std::size_t publish_lua_namespaces(luau_State* state) noexcept;
 
 // Notifies loaded plugins that an F9 script generation reload occurred.
 void notify_f9_reload() noexcept;

@@ -227,7 +227,7 @@ inline Flags parse(std::string_view text)
 				if (key == "logging") result.logging = enabled_value(value);
 				else if (key == "verbose") result.verbose = enabled_value(value);
 				else if (key == "autospawn") result.auto_spawn = enabled_value(value);
-				else if (key == "diagnostics")
+				else if (key == "modsdiagnostics" || key == "diagnostics")
 				{
 					result.diagnostics_master_set = true;
 					result.diagnostics_master_enabled = enabled_value(value);

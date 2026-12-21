@@ -761,13 +761,14 @@ void initialise() noexcept
 	}
 }
 
-void publish_lua_namespaces(luau_State* state) noexcept
+std::size_t publish_lua_namespaces(luau_State* state) noexcept
 {
 	if (state == nullptr || g_vm_hooks.setfield == nullptr || g_vm_hooks.check_stack == nullptr
 		|| luau_createtable == nullptr || luau_pushcclosurek == nullptr)
 	{
-		return;
+		return 0;
 	}
+	std::size_t published = 0;
 	std::lock_guard lock(g_host_mutex);
 	for (const auto& ns : g_lua_namespaces.namespaces())
 	{
@@ -785,7 +786,9 @@ void publish_lua_namespaces(luau_State* state) noexcept
 			g_vm_hooks.setfield(state, -2, entry.name.c_str());
 		}
 		g_vm_hooks.setfield(state, -2, ns.namespace_name.c_str());
+		++published;
 	}
+	return published;
 }
 
 void notify_f9_reload() noexcept

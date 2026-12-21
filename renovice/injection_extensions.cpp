@@ -456,6 +456,11 @@ int damage_api_save_run(luau_State* state)
 	{
 		detail = "invalid-arguments";
 	}
+	else if (!config::diagnostics_enabled())
+	{
+		ok = false;
+		detail = "diagnostics-disabled";
+	}
 	else
 	{
 		std::string slug;

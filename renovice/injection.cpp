@@ -537,6 +537,7 @@ struct GuardState
 
 // OBJECT_REFLECTION_V1 registry root of the RENOVICE API table (also handed to addons as context.renovice).
 constexpr const char* object_api_registry_key = "RENOVICE.object-api.v1";
+constexpr const char* object_api_shared_field = "RENOVICE";
 
 soup::DetourHook loader_hook;
 soup::DetourHook vm_execute_hook;
@@ -14392,6 +14393,10 @@ void dump_pause_menu_body_once(
 		return;
 	}
 	bool expected = false;
+	if (!config::diagnostics_enabled())
+	{
+		return;
+	}
 	if (!pause_menu_body_dumped.compare_exchange_strong(
 		expected, true, std::memory_order_acq_rel))
 	{
@@ -17325,6 +17330,110 @@ void replacement_settings_install_leaf(luau_State* state, void* raw_context) noe
 
 }
 
+struct ReplacementRenoviceBindContext
+{
+	std::uint32_t name_handle[2]{};
+	bool env_bound = false;
+	bool t_republished = false;
+	bool completed = false;
+};
+static_assert(std::is_trivially_copyable_v<ReplacementRenoviceBindContext>);
+
+// Destructor-free: ensures the replacement module's environment sees `RENOVICE`
+// directly (and repairs `_T.RENOVICE` if a level transition cleared `_T`).
+void replacement_renovice_bind_leaf(luau_State* state, void* raw_context) noexcept
+{
+	auto* const context = static_cast<ReplacementRenoviceBindContext*>(raw_context);
+	if (context == nullptr || state == nullptr || state->outtop == nullptr
+		|| state->stack == nullptr || key_builder == nullptr || getfield == nullptr
+		|| setfield == nullptr || check_stack == nullptr || luau_settable == nullptr
+		|| wf_hash == nullptr || check_stack(state, 10) == 0)
+	{
+		return;
+	}
+	const auto base_offset = luau_savestack(state, state->outtop);
+	getfield(state, -10000, object_api_registry_key); // base[0] = rooted RENOVICE API table
+	auto* base = luau_restorestack(state, base_offset);
+	if (state->outtop != base + 1 || !is_table(base[0].type))
+	{
+		state->outtop = base;
+		context->completed = true;
+		return;
+	}
+	// 1. Repair `_T.RENOVICE` if Warframe's level transition created a fresh `_T`.
+	if (raw_push_vm_global_noexcept(state, "_T"))
+	{
+		base = luau_restorestack(state, base_offset);
+		if (state->outtop == base + 2 && is_table(base[1].type))
+		{
+			getfield(state, -1, object_api_shared_field);
+			base = luau_restorestack(state, base_offset);
+			if (state->outtop == base + 3 && base[2].type == LUAU_NIL)
+			{
+				state->outtop = base + 2;
+				if (append_game_vm_stack_value_reserved(state, base[0]))
+				{
+					setfield(state, -2, object_api_shared_field);
+					context->t_republished = true;
+				}
+			}
+		}
+	}
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 1;
+	// 2. Bind `RENOVICE` (hashed key) directly onto the replacement module's environment table.
+	char registry_key[0x110]{};
+	key_builder(registry_key, 0x104, context->name_handle);
+	getfield(state, -10000, registry_key);
+	base = luau_restorestack(state, base_offset);
+	luau_Closure* closure = nullptr;
+	if (state->outtop == base + 2 && readable_lua_closure(base[1], closure)
+		&& !closure->isC && closure->env != nullptr
+		&& push_environment_table(state, closure->env, base + 2))
+	{
+		if (raw_push_hashed_table_field_noexcept(state, -1, object_api_shared_field))
+		{
+			base = luau_restorestack(state, base_offset);
+			if (state->outtop == base + 4 && base[3].type == LUAU_NIL)
+			{
+				state->outtop = base + 3; // base[2] = env table
+				luau_TValue name{};
+				name.value.as_bool = wf_hash(object_api_shared_field);
+				name.type = LUAU_BOOL;
+				if (append_game_vm_stack_value_reserved(state, name)
+					&& append_game_vm_stack_value_reserved(state, base[0]))
+				{
+					luau_settable(state, -3);
+					context->env_bound = true;
+				}
+			}
+		}
+	}
+	state->outtop = luau_restorestack(state, base_offset);
+	context->completed = true;
+}
+
+void publish_replacement_renovice_global(
+	luau_State* state,
+	const std::uint32_t* name_handle) noexcept
+{
+	try
+	{
+		if (state == nullptr || name_handle == nullptr
+			|| diagnostics::bad_read_ptr(state, sizeof(luau_State))
+			|| !vm_loader_may_drain_pending(lua_execution_depth))
+		{
+			return;
+		}
+		ReplacementRenoviceBindContext context{};
+		context.name_handle[0] = name_handle[0];
+		context.name_handle[1] = name_handle[1];
+		(void)de_vm_authority::run_current_vm_protected(
+			state, &replacement_renovice_bind_leaf, &context);
+	}
+	catch (...) {}
+}
+
 void publish_replacement_settings_accessor(
 	luau_State* state,
 	const std::uint32_t* name_handle,
@@ -17565,6 +17674,7 @@ LoaderDetourOutcome loader_detour_owned(
 		if (result && replacements::completed_replacement_load(
 			descriptor, replacement_settings_key, replacement_settings_name_handle))
 		{
+			publish_replacement_renovice_global(state, replacement_settings_name_handle);
 			publish_replacement_settings_accessor(
 				state, replacement_settings_name_handle, replacement_settings_key, "load");
 		}
@@ -18808,7 +18918,6 @@ bool optional_bridge_hook_value(
 // the owner thread and the engine object. Native work happens in one C++
 // scope that ends before anything is pushed; the push phase has no live
 // destructors, so a DE Lua error (longjmp) while pushing skips none.
-constexpr const char* object_api_shared_field = "RENOVICE";
 
 enum class ObjectApiOperation : std::uint8_t { fields, get, apply, set, dump };
 enum class ObjectApiResultKind : std::uint8_t { failure, text, scalar, names, fields };
@@ -19864,6 +19973,8 @@ struct ModuleApiPublishContext
 {
 	bool completed = false;
 	bool kept = false;
+	std::size_t native_namespaces_published = 0;
+	bool global_published = false;
 	module_api::PublishFailure failure = module_api::PublishFailure::none;
 };
 static_assert(std::is_trivially_copyable_v<ModuleApiPublishContext>);
@@ -19878,7 +19989,7 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 	if (context == nullptr || state == nullptr || state->outtop == nullptr
 		|| check_stack == nullptr || luau_createtable == nullptr
 		|| luau_pushcclosurek == nullptr || getfield == nullptr || setfield == nullptr
-		|| check_stack(state, 8) == 0)
+		|| check_stack(state, 12) == 0)
 	{
 		if (context != nullptr)
 		{
@@ -19945,7 +20056,31 @@ void module_api_publish_leaf(luau_State* state, void* raw_context) noexcept
 	setfield(state, -2, "saveRun");
 	setfield(state, -2, "damage");
 	// Also attach any `_T.RENOVICE.<namespace>` tables registered by standalone NativeCode plugins
-	native_plugins::publish_lua_namespaces(state);
+	context->native_namespaces_published = native_plugins::publish_lua_namespaces(state);
+	// Also publish `RENOVICE` directly on `_G` (`-10002`, both hashed global key and string key)
+	// so every replacement script, target addon, and managed addon can read `RENOVICE` across
+	// all level transitions even when Warframe resets `_T`.
+	base = luau_restorestack(state, base_offset);
+	if (wf_hash != nullptr && luau_settable != nullptr)
+	{
+		luau_TValue name{};
+		name.value.as_bool = wf_hash(object_api_shared_field);
+		name.type = LUAU_BOOL;
+		if (append_game_vm_stack_value_reserved(state, name)
+			&& append_game_vm_stack_value_reserved(state, base[0]))
+		{
+			luau_settable(state, -10002);
+			context->global_published = true;
+		}
+	}
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 1;
+	if (append_game_vm_stack_value_reserved(state, base[0]))
+	{
+		setfield(state, -10002, object_api_shared_field);
+	}
+	base = luau_restorestack(state, base_offset);
+	state->outtop = base + 1;
 	getfield(state, -1, module_api::shared_module_field);
 	base = luau_restorestack(state, base_offset);
 	const bool exact = state->outtop == base + 2 && is_table(base[1].type);
@@ -19980,6 +20115,8 @@ void publish_module_api(luau_State* state)
 		line << "RENOVICE MODULE_API PUBLISH PASS field=_T.RENOVICE." << module_api::shared_module_field
 			<< " root=" << module_api::registry_closures_key
 			<< " action=" << (context.kept ? "kept" : "created")
+			<< " native_ns=" << context.native_namespaces_published
+			<< " global_renovice=" << (context.global_published ? 1 : 0)
 			<< " vm=" << state->global_state;
 		config::verbose(line.str());
 		return;
